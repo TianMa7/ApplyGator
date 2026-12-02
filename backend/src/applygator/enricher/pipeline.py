@@ -28,7 +28,7 @@ def _needs_ai(fields: EnrichedFields) -> bool:
 
 
 class EnrichmentPipeline:
-    """Pulls pending jobs and applies deterministic rules + optional AI enrichment."""
+    """Pulls pending/retryable jobs and applies deterministic rules + optional AI enrichment."""
 
     def __init__(
         self,
@@ -41,17 +41,17 @@ class EnrichmentPipeline:
         self._batch_size = batch_size
 
     async def run(self) -> int:
-        """Process all pending enrichment jobs and return count updated."""
+        """Process pending and previously failed enrichment jobs and return count updated."""
         processed = 0
         while True:
-            pending = await self._repo.get_pending_enrichment_jobs(limit=self._batch_size)
-            if not pending:
+            batch = await self._repo.get_retryable_enrichment_jobs(limit=self._batch_size)
+            if not batch:
                 break
 
             partial: dict[int, EnrichedFields] = {}
             needs_ai_jobs: list[JobDetail] = []
 
-            for job in pending:
+            for job in batch:
                 fields = await asyncio.to_thread(
                     extract_deterministic,
                     job.title,
@@ -62,25 +62,30 @@ class EnrichmentPipeline:
                 if _needs_ai(fields):
                     needs_ai_jobs.append(job)
 
+            ai_failed = False
             if needs_ai_jobs and self._ai.is_enabled:
                 try:
-                    partial = await self._ai.enrich_batch(needs_ai_jobs, partial)
+                    updated = await self._ai.enrich_batch(needs_ai_jobs, partial)
+                    partial.update(updated)
                 except Exception:
-                    logger.exception("AI enrichment batch failed; keeping jobs pending")
-                    for job in needs_ai_jobs:
-                        await self._repo.apply_enrichment(
-                            job.id, partial[job.id], EnrichmentStatus.FAILED
-                        )
-                    processed += len(pending)
-                    break
+                    logger.exception(
+                        "AI enrichment batch failed; persisting deterministic fields "
+                        "and keeping %d ambiguous job(s) retryable",
+                        len(needs_ai_jobs),
+                    )
+                    ai_failed = True
 
-            for job in pending:
-                await self._repo.apply_enrichment(
-                    job.id, partial[job.id], EnrichmentStatus.DONE
+            needs_ai_ids = {job.id for job in needs_ai_jobs}
+            for job in batch:
+                status = (
+                    EnrichmentStatus.FAILED
+                    if ai_failed and job.id in needs_ai_ids
+                    else EnrichmentStatus.DONE
                 )
+                await self._repo.apply_enrichment(job.id, partial[job.id], status)
                 processed += 1
 
-            if len(pending) < self._batch_size:
+            if ai_failed or len(batch) < self._batch_size:
                 break
 
         return processed
