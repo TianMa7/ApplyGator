@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Northstar Robotics — Careers</title>
+</head>
+<body>
+  <main id="careers-app">
+    <h1>Open Roles at Northstar Robotics</h1>
+    <section class="job-listings">
+      <article class="job-card" data-job-id="ns-101">
+        <h2 class="job-title">
+          <a href="/careers/jobs/ns-101">Robotics Software Engineer &amp; Perception</a>
+        </h2>
+        <span class="job-location">San Francisco, CA; Remote - US</span>
+        <span class="job-department">Autonomy</span>
+        <span class="job-employment-type">Full-time</span>
+        <span class="job-work-type">Hybrid</span>
+        <time datetime="2025-03-01T15:30:00Z">March 1, 2025</time>
+        <div class="job-description">
+          <script>window.__tracking = "ignore me";</script>
+          <p>Build real-time C++ &amp; Python perception pipelines.</p>
+          <p>Collaborate with hardware&nbsp;teams on sensor fusion.</p>
+        </div>
+      </article>
+
+      <!-- Duplicate data-job-id to verify snapshot deduplication -->
+      <article class="job-card" data-job-id="ns-101">
+        <h2 class="job-title">
+          <a href="/careers/jobs/ns-101?ref=featured">Robotics Software Engineer &amp; Perception (Featured)</a>
+        </h2>
+        <span class="job-location">San Francisco, CA</span>
+      </article>
+
+      <article class="job-card" data-job-id="ns-102">
+        <h2 class="job-title">
+          <a href="jobs/ns-102">Backend Platform Intern (Summer 2025)</a>
+        </h2>
+        <span class="job-location">Seattle, WA | Austin, TX</span>
+        <span class="job-department">Infrastructure</span>
+        <span class="job-employment-type">Internship</span>
+        <span class="job-work-type">Onsite</span>
+        <time datetime="2025-03-10">March 10, 2025</time>
+        <div class="job-description">
+          <style>.hidden { display: none; }</style>
+          <p>Develop telemetry ingestion APIs and distributed task queues.</p>
+        </div>
+      </article>
+
+      <!-- Card without data-job-id (falls back to canonical_url) and absolute URL -->
+      <article class="job-card">
+        <h2 class="job-title">
+          <a href="https://jobs.northstar.example/openings/product-designer">Senior Product Designer</a>
+        </h2>
+        <span class="job-location">Remote - US</span>
+        <span class="job-department">Design</span>
+        <span class="job-work-type">Remote</span>
+        <div class="job-description">
+          <p>Design fleet monitoring dashboards for field operators.</p>
+        </div>
+      </article>
+
+      <!-- Malformed card missing href (must be skipped cleanly) -->
+      <article class="job-card" data-job-id="ns-broken">
+        <h2 class="job-title"><span>Unpublished Draft Role</span></h2>
+      </article>
+
+      <!-- Malformed card with empty title (must be skipped cleanly) -->
+      <article class="job-card" data-job-id="ns-empty">
+        <h2 class="job-title"><a href="/careers/jobs/ns-empty">   </a></h2>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
