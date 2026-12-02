@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from applygator import __version__
 from applygator.api.routes import companies, health, jobs, refresh
+from applygator.core.browser import PlaywrightBrowserBackend
 from applygator.core.config import AppSettings, load_companies_config
 from applygator.core.storage import (
     StorageRepository,
@@ -45,11 +46,15 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             batch_size=app_settings.ai_batch_size,
         )
         event_bus = EventBus()
+        browser_backend = PlaywrightBrowserBackend(
+            max_concurrency=app_settings.browser_concurrency,
+        )
         orchestrator = SyncOrchestrator(
             repository=repo,
             enrichment=pipeline,
             settings=app_settings,
             event_bus=event_bus,
+            browser_backend=browser_backend,
         )
 
         scheduler = create_scheduler(
@@ -62,6 +67,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         app.state.settings = app_settings
         app.state.engine = engine
         app.state.repository = repo
+        app.state.browser_backend = browser_backend
         app.state.orchestrator = orchestrator
         app.state.event_bus = event_bus
 
@@ -70,6 +76,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         finally:
             scheduler.shutdown(wait=False)
             await orchestrator.shutdown()
+            await browser_backend.close()
             await engine.dispose()
 
     app = FastAPI(

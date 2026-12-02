@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
+from applygator.core.browser import BrowserBackend
 from applygator.core.config import AppSettings, CompanyConfig
 from applygator.core.schemas import FetchOutcome, FetchRunRead
 from applygator.core.storage import StorageRepository
@@ -29,11 +30,13 @@ class SyncOrchestrator:
         enrichment: EnrichmentPipeline,
         settings: AppSettings,
         event_bus: EventBus | None = None,
+        browser_backend: BrowserBackend | None = None,
     ) -> None:
         self._repo = repository
         self._enrichment = enrichment
         self._settings = settings
         self._events = event_bus or EventBus()
+        self._browser_backend = browser_backend
         self._running = False
         self._background_task: asyncio.Task[list[FetchRunRead]] | None = None
 
@@ -76,7 +79,10 @@ class SyncOrchestrator:
                     {"type": "company_started", "company_id": company.id}
                 )
                 try:
-                    fetcher = get_fetcher(company.fetcher_type)
+                    fetcher = get_fetcher(
+                        company.fetcher_type,
+                        browser_backend=self._browser_backend,
+                    )
                     outcome = await fetcher.fetch(company)
                 except Exception as exc:
                     logger.exception("Fetcher failed for company %s", company.id)

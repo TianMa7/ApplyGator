@@ -8,12 +8,16 @@ from pathlib import Path
 
 import pytest
 from applygator.api.app import create_app
+from applygator.core.browser import BrowserBackend
 from applygator.core.config import AppSettings, CompanyConfig
 from applygator.core.schemas import FetchOutcome, JobUserStatus, RawJob
+from applygator.fetchers.ats.greenhouse import GreenhouseFetcher
 from applygator.fetchers.base import BaseFetcher
+from applygator.fetchers.custom.browser_listings import CustomBrowserFetcher
 from applygator.fetchers.registry import (
     _FETCHER_REGISTRY,
     discover_fetchers,
+    get_fetcher,
     list_fetchers,
 )
 
@@ -131,3 +135,72 @@ async def test_lifespan_shutdown_calls_orchestrator_shutdown(tmp_path: Path) -> 
         app.state.orchestrator.shutdown = _tracked_shutdown
 
     assert shutdown_called is True
+
+
+def test_get_fetcher_injects_browser_backend_only_when_supported() -> None:
+    class _DummyBrowserBackend(BrowserBackend):
+        async def _fetch_html_impl(
+            self,
+            url: str,
+            *,
+            wait_for_selector: str | None = None,
+            timeout_ms: int | None = None,
+            wait_until: str | None = None,
+        ) -> str:
+            return "<html></html>"
+
+    shared_backend = _DummyBrowserBackend(max_concurrency=1)
+
+    custom_fetcher = get_fetcher("custom_browser", browser_backend=shared_backend)
+    assert isinstance(custom_fetcher, CustomBrowserFetcher)
+    assert custom_fetcher._browser_backend is shared_backend
+
+    ats_fetcher = get_fetcher("greenhouse", browser_backend=shared_backend)
+    assert isinstance(ats_fetcher, GreenhouseFetcher)
+
+
+async def test_lifespan_teardown_order_closes_browser_between_orchestrator_and_engine(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "teardown_order.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text("companies: []\n", encoding="utf-8")
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+    teardown_order: list[str] = []
+
+    async with app.router.lifespan_context(app):
+        assert app.state.browser_backend is not None
+        assert app.state.orchestrator._browser_backend is app.state.browser_backend
+
+        orig_orchestrator_shutdown = app.state.orchestrator.shutdown
+        orig_browser_close = app.state.browser_backend.close
+        engine_cls = type(app.state.engine)
+        orig_engine_dispose = engine_cls.dispose
+
+        async def _tracked_orchestrator_shutdown() -> None:
+            teardown_order.append("orchestrator.shutdown")
+            await orig_orchestrator_shutdown()
+
+        async def _tracked_browser_close() -> None:
+            teardown_order.append("browser_backend.close")
+            await orig_browser_close()
+
+        async def _tracked_engine_dispose(self, close: bool = True) -> None:
+            teardown_order.append("engine.dispose")
+            await orig_engine_dispose(self, close=close)
+
+        app.state.orchestrator.shutdown = _tracked_orchestrator_shutdown
+        app.state.browser_backend.close = _tracked_browser_close
+        monkeypatch.setattr(engine_cls, "dispose", _tracked_engine_dispose)
+
+    assert teardown_order == [
+        "orchestrator.shutdown",
+        "browser_backend.close",
+        "engine.dispose",
+    ]

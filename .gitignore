@@ -231,4 +231,5 @@ config/settings.yaml
 frontend/node_modules/
 frontend/dist/
 frontend/openapi.json
+.worktrees/
 
