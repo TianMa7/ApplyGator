@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from applygator.core.html import html_to_text
 from applygator.core.schemas import EnrichedFields, PositionType, WorkType
 
 _INTERN_RE = re.compile(r"\b(intern|internship|co-?op)\b", re.IGNORECASE)
@@ -42,7 +43,13 @@ def extract_deterministic(
     title: str, raw_description: str, location: str | None = None
 ) -> EnrichedFields:
     """Extract normalized fields from title, description, and location using regex/keywords."""
-    combined = f"{title}\n{location or ''}\n{raw_description}"
+    clean_title = html_to_text(title, collapse_whitespace=True)
+    clean_location = html_to_text(location, collapse_whitespace=True) if location else None
+    if clean_location == "":
+        clean_location = None
+    clean_description = html_to_text(raw_description)
+
+    combined = f"{clean_title}\n{clean_location or ''}\n{clean_description}"
 
     position_type = PositionType.UNKNOWN
     if _INTERN_RE.search(combined):
@@ -71,7 +78,7 @@ def extract_deterministic(
 
     role: str | None = None
     for pattern, label in _ROLE_KEYWORDS:
-        if pattern.search(title):
+        if pattern.search(clean_title):
             role = label
             break
 
@@ -80,5 +87,5 @@ def extract_deterministic(
         position_type=position_type,
         work_type=work_type,
         duration=duration,
-        location=location,
+        location=clean_location,
     )

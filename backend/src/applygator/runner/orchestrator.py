@@ -35,16 +35,31 @@ class SyncOrchestrator:
         self._settings = settings
         self._events = event_bus or EventBus()
         self._running = False
+        self._background_task: asyncio.Task[list[FetchRunRead]] | None = None
 
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def background_task(self) -> asyncio.Task[list[FetchRunRead]] | None:
+        """Return the currently tracked background sync task, if any."""
+        return self._background_task
 
     def _acquire_guard(self) -> None:
         """Atomically acquire the single-flight guard (no awaits between check and set)."""
         if self._running:
             raise AlreadyRunningError("A refresh run is already in progress.")
         self._running = True
+
+    def _on_background_task_done(self, task: asyncio.Task[list[FetchRunRead]]) -> None:
+        if self._background_task is task:
+            self._background_task = None
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Background sync task failed", exc_info=exc)
 
     async def _execute_guarded(self, companies: list[CompanyConfig]) -> list[FetchRunRead]:
         """Run fetch + enrich while holding the single-flight guard, always releasing it."""
@@ -105,6 +120,26 @@ class SyncOrchestrator:
     def start_background(
         self, companies: list[CompanyConfig]
     ) -> asyncio.Task[list[FetchRunRead]]:
-        """Atomically acquire the guard and schedule a background fetch + enrich task."""
+        """Atomically acquire the guard and schedule a tracked background fetch + enrich task."""
         self._acquire_guard()
-        return asyncio.create_task(self._execute_guarded(companies))
+        task = asyncio.create_task(self._execute_guarded(companies))
+        self._background_task = task
+        task.add_done_callback(self._on_background_task_done)
+        return task
+
+    async def shutdown(self) -> None:
+        """Cancel and cleanly await any active background sync task."""
+        task = self._background_task
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Background sync task raised during shutdown")
+        finally:
+            if self._background_task is task:
+                self._background_task = None
