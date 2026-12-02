@@ -8,14 +8,20 @@
   <body>
     <header><nav>Navigation Links</nav></header>
     <main>
-      <div data-automation="job-description">
-        <h2>About the Role</h2>
-        <p>Design resilient distributed services &amp; cloud infrastructure.</p>
-        <ul>
-          <li>Python &amp; Kubernetes</li>
-          <li>Zero-downtime deployments</li>
-        </ul>
+      <div data-automation="job-description" data-bind="html: description">
+        <span>on</span> <span>:</span> <span>:</span> <span>#</span> <span>:</span> <span>.</span>
       </div>
     </main>
+    <script type="text/javascript">
+      $(function () {
+        var viewModel = new US.Opportunity.CandidateOpportunityDetail({
+          "Id": "11111111-aaaa-4bbb-8ccc-000000000001",
+          "Title": "Senior Platform Engineer & Architect",
+          "Description": "<h2>About the Role</h2><p>Design resilient distributed services &amp; cloud infrastructure.</p><ul><li>Python &amp; Kubernetes</li><li>Zero-downtime deployments</li></ul>",
+          "Metadata": { "Nested": { "Braces": "{ok}" } }
+        });
+        ko.applyBindings(viewModel);
+      });
+    </script>
   </body>
 </html>

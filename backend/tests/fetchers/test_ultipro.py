@@ -112,8 +112,11 @@ async def test_ultipro_pagination_detail_fetch_and_invariants() -> None:
     assert j1.work_type_hint is None
     assert j1.posted_date == datetime(2025, 2, 18, 16, 30, 0, tzinfo=UTC)
     assert "Design resilient distributed services & cloud infrastructure." in j1.raw_description
+    assert "Python & Kubernetes" in j1.raw_description
     assert "__TRACKING__" not in j1.raw_description
     assert "Navigation Links" not in j1.raw_description
+    assert "on\n:" not in j1.raw_description
+    assert "#" not in j1.raw_description
 
     # Job 2: detail fetch failed -> gracefully fell back to BriefDescription, IsRemote=True
     j2 = outcome.jobs[1]
@@ -191,3 +194,32 @@ async def test_ultipro_error_handling() -> None:
     assert err_shape.error is not None
     assert "missing 'opportunities' list" in err_shape.error
     assert err_shape.jobs == []
+
+
+async def test_ultipro_missing_or_malformed_script_falls_back_to_brief_description() -> None:
+    page2 = _load_json("search_page2.json")
+    knockout_shell_only = """<!doctype html>
+<html><body>
+  <main><div data-automation="job-description">on : : : #: : . :</div></main>
+  <script>new US.Opportunity.CandidateOpportunityDetail({invalid json</script>
+</body></html>"""
+
+    mock_client = AsyncMock(spec=HttpClient)
+    mock_client.post_json = AsyncMock(return_value=page2)
+    mock_client.get_text = AsyncMock(return_value=knockout_shell_only)
+
+    company = CompanyConfig(
+        id="acme_fallback",
+        name="Acme Fallback",
+        careers_url=f"https://recruiting.ultipro.ca/ACM1/JobBoard/{BOARD_UUID}/",
+        fetcher_type="ultipro",
+        config={"fetch_details": True},
+    )
+
+    fetcher = UltiProFetcher(http_client=mock_client)
+    outcome = await fetcher.fetch(company)
+
+    assert outcome.error is None
+    assert len(outcome.jobs) == 1
+    assert outcome.jobs[0].raw_description == "Maintain automated regression suites & CI pipelines."
+    assert "#:" not in outcome.jobs[0].raw_description

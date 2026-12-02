@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from typing import Any
@@ -33,13 +34,7 @@ _ULTIPRO_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DETAIL_DESCRIPTION_SELECTORS = (
-    '[data-automation="job-description"]',
-    ".opportunity-description",
-    "#opportunity-description",
-    "main",
-    "article",
-)
+_CANDIDATE_DETAIL_CALL_RE = re.compile(r"CandidateOpportunityDetail\s*\(\s*\{")
 
 
 def _normalize_host(raw: str) -> str:
@@ -135,21 +130,43 @@ def _extract_location_string(entry: Any) -> str | None:
 
 
 def _extract_detail_text(detail_html: str) -> str:
-    """Extract clean plain-text job description from an UltiPro OpportunityDetail page."""
+    """Extract clean plain-text description from UltiPro's embedded CandidateOpportunityDetail JSON.
+
+    UltiPro OpportunityDetail pages are Knockout.js SPAs whose static DOM contains
+    empty data-bound template shells while the real opportunity payload lives inside a
+    ``<script>`` call to ``CandidateOpportunityDetail({...})``. Returns ``""`` when the
+    embedded payload or its ``Description`` field is absent so callers fall back cleanly
+    to ``BriefDescription`` rather than capturing Knockout template noise.
+    """
     if not detail_html or not detail_html.strip():
         return ""
 
+    decoder = json.JSONDecoder()
     tree = LexborHTMLParser(detail_html)
-    for selector in _DETAIL_DESCRIPTION_SELECTORS:
-        node = tree.css_first(selector)
-        if node is not None:
-            node_html = node.html
-            if node_html:
-                extracted = html_to_text(node_html)
-                if extracted:
-                    return extracted
+    for script_node in tree.css("script"):
+        script_text = script_node.text()
+        if not script_text or "CandidateOpportunityDetail" not in script_text:
+            continue
 
-    return html_to_text(detail_html)
+        for match in _CANDIDATE_DETAIL_CALL_RE.finditer(script_text):
+            brace_idx = match.end() - 1
+            try:
+                parsed, _ = decoder.raw_decode(script_text, brace_idx)
+            except json.JSONDecodeError:
+                continue
+
+            if not isinstance(parsed, dict):
+                continue
+
+            desc_raw = parsed.get("Description")
+            if not isinstance(desc_raw, str) or not desc_raw.strip():
+                desc_raw = parsed.get("description")
+            if isinstance(desc_raw, str) and desc_raw.strip():
+                cleaned = html_to_text(desc_raw)
+                if cleaned:
+                    return cleaned
+
+    return ""
 
 
 def _extract_employment_type(item: dict[str, Any]) -> str | None:
