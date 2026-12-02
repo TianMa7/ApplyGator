@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ApplyGator
+*.db
+*.db-*
+data/
+config/companies.yaml
+config/settings.yaml
+frontend/node_modules/
+frontend/dist/
+frontend/openapi.json
+

@@ -1,0 +1,13 @@
+# Copy to config/settings.yaml and customize non-secret defaults.
+# Supply secrets (like APPLYGATOR_AI_API_KEY) via environment variables or .env.
+
+database_url: "sqlite+aiosqlite:///data/applygator.db"
+companies_config_path: "config/companies.yaml"
+default_poll_interval_hours: 6
+browser_concurrency: 2
+ai_model: "gpt-4o-mini"
+ai_batch_size: 20
+anomaly_drop_threshold: 0.8
+anomaly_min_active_jobs: 5
+expiration_missed_runs: 2
+frontend_dist_dir: "frontend/dist"

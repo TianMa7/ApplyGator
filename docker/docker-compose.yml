@@ -1,0 +1,16 @@
+services:
+  applygator:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: slim # Switch to "full" for Playwright browser support
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../data:/app/data
+      - ../config:/app/config:ro
+    shm_size: "1gb"
+    environment:
+      APPLYGATOR_DATABASE_URL: "sqlite+aiosqlite:////app/data/applygator.db"
+      # APPLYGATOR_AI_API_KEY: "${APPLYGATOR_AI_API_KEY:-}"
+    restart: unless-stopped

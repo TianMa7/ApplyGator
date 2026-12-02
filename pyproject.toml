@@ -1,0 +1,71 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "applygator"
+version = "0.1.0"
+description = "Self-hosted, single-user job board aggregator"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "sqlalchemy[asyncio]>=2.1",
+    "aiosqlite>=0.20",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+    "pyyaml>=6.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "apscheduler>=3.11,<4",
+    "curl-cffi>=0.10",
+    "selectolax>=0.3",
+    "typer>=0.15",
+]
+
+[project.optional-dependencies]
+browser = [
+    "playwright>=1.50",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "types-PyYAML>=6.0",
+    "httpx>=0.28",
+]
+
+[project.scripts]
+applygator = "applygator.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/src/applygator"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "backend/src"
+explicit_package_bases = true
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "curl_cffi.*",
+    "selectolax.*",
+    "apscheduler.*",
+    "playwright.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

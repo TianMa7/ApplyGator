@@ -1,0 +1,1 @@
+"""Core ATS fetcher templates."""

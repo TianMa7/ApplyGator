@@ -1,0 +1,20 @@
+# Copy to config/companies.yaml and customize for your target companies.
+# Never commit real personal config/companies.yaml files.
+
+companies:
+  - id: acme_greenhouse
+    name: Acme Corp
+    careers_url: https://boards.greenhouse.io/acme
+    fetcher_type: greenhouse
+    config:
+      board_token: acme
+    enabled: false
+    poll_interval_hours: 6
+
+  - id: example_custom
+    name: Example Custom
+    careers_url: https://example.com/careers
+    fetcher_type: example_custom
+    config: {}
+    enabled: false
+    poll_interval_hours: 12
