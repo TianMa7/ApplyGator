@@ -74,7 +74,7 @@ class Job(Base):
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     role: Mapped[str | None] = mapped_column(String(256), nullable=True)
     position_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    location: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    location: Mapped[str | None] = mapped_column(Text, nullable=True)
     work_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     duration: Mapped[str | None] = mapped_column(String(128), nullable=True)
     posted_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

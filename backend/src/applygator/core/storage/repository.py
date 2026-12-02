@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 
 from applygator.core.config import CompanyConfig
 from applygator.core.schemas import (
@@ -23,12 +24,24 @@ from applygator.core.schemas import (
     JobListResponse,
     JobSummary,
     JobUserUpdate,
+    RawJob,
 )
 from applygator.core.storage.models import Company, FetchRun, Job
 
 
 def _compute_description_hash(raw_description: str) -> str:
     return hashlib.sha256(raw_description.encode("utf-8")).hexdigest()
+
+
+def _resolve_location(raw: RawJob) -> str | None:
+    """Resolve persisted location text from RawJob.location or RawJob.locations."""
+    if raw.location:
+        return raw.location
+    if raw.locations:
+        cleaned = [loc.strip() for loc in raw.locations if loc and loc.strip()]
+        if cleaned:
+            return "; ".join(dict.fromkeys(cleaned))
+    return None
 
 
 class StorageRepository:
@@ -132,6 +145,7 @@ class StorageRepository:
 
                 for raw in outcome.jobs:
                     desc_hash = _compute_description_hash(raw.raw_description)
+                    resolved_location = _resolve_location(raw)
                     matched: Job | None = None
                     if raw.external_job_id is not None:
                         matched = by_external_id.get(raw.external_job_id)
@@ -148,7 +162,7 @@ class StorageRepository:
                             first_seen_at=finished_at,
                             last_seen_at=finished_at,
                             title=raw.title,
-                            location=raw.location,
+                            location=resolved_location,
                             posted_date=raw.posted_date,
                             company_state=JobCompanyState.ACTIVE.value,
                             missed_runs=0,
@@ -168,8 +182,8 @@ class StorageRepository:
                         matched.canonical_url = raw.canonical_url
                         if raw.external_job_id is not None:
                             matched.external_job_id = raw.external_job_id
-                        if raw.location is not None:
-                            matched.location = raw.location
+                        if resolved_location is not None:
+                            matched.location = resolved_location
                         if raw.posted_date is not None:
                             matched.posted_date = raw.posted_date
                         matched.company_state = JobCompanyState.ACTIVE.value
@@ -260,6 +274,7 @@ class StorageRepository:
 
             stmt = (
                 select(Job)
+                .options(defer(Job.raw_description))
                 .where(*conditions)
                 .order_by(Job.first_seen_at.desc(), Job.id.desc())
                 .limit(filters.limit)
@@ -303,6 +318,22 @@ class StorageRepository:
             stmt = (
                 select(Job)
                 .where(Job.enrichment_status == EnrichmentStatus.PENDING.value)
+                .order_by(Job.first_seen_at.desc(), Job.id.asc())
+                .limit(limit)
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+            return [JobDetail.model_validate(row) for row in rows]
+
+    async def get_retryable_enrichment_jobs(self, limit: int = 50) -> list[JobDetail]:
+        """Pull pending or previously failed jobs for enrichment/retry."""
+        async with self._sessionmaker() as session:
+            stmt = (
+                select(Job)
+                .where(
+                    Job.enrichment_status.in_(
+                        [EnrichmentStatus.PENDING.value, EnrichmentStatus.FAILED.value]
+                    )
+                )
                 .order_by(Job.first_seen_at.desc(), Job.id.asc())
                 .limit(limit)
             )

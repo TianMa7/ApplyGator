@@ -56,6 +56,10 @@ class RawJob(BaseModel):
     title: str
     raw_description: str = ""
     location: str | None = None
+    locations: list[str] = Field(default_factory=list)
+    department: str | None = None
+    employment_type: str | None = None
+    work_type_hint: str | None = None
     posted_date: datetime | None = None
 
 

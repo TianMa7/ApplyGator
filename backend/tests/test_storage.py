@@ -170,3 +170,76 @@ async def test_anomaly_drop_freezes_expiration(repo_and_engine) -> None:
     assert run_anom2.status == FetchRunStatus.ANOMALY_DETECTED
     active = await repo.list_jobs(JobFilterParams(company_state=JobCompanyState.ACTIVE))
     assert active.total == 10
+
+
+async def test_multi_location_storage_exceeding_256_chars(repo_and_engine) -> None:
+    repo, _ = repo_and_engine
+    now = datetime.now(UTC)
+
+    many_locations = [
+        f"Office City {i}, State {i % 50:02d}, United States" for i in range(15)
+    ]
+    expected_joined = "; ".join(many_locations)
+    assert len(expected_joined) > 256
+
+    outcome = FetchOutcome(
+        jobs=[
+            RawJob(
+                external_job_id="multi-loc-1",
+                canonical_url="https://acme.example.com/jobs/multi-loc-1",
+                title="Staff Distributed Systems Engineer",
+                raw_description="Build global systems.",
+                locations=many_locations,
+                department="Infrastructure",
+                employment_type="Full-Time",
+                work_type_hint="hybrid",
+            )
+        ]
+    )
+    run = await repo.sync_fetch_outcome("acme", outcome, now)
+    assert run.status == FetchRunStatus.SUCCESS
+    assert run.new_jobs == 1
+
+    listing = await repo.list_jobs(JobFilterParams(location="Office City 14"))
+    assert listing.total == 1
+    assert listing.items[0].location == expected_joined
+    assert len(listing.items[0].location or "") > 256
+
+
+async def test_get_retryable_enrichment_jobs_includes_pending_and_failed(repo_and_engine) -> None:
+    repo, _ = repo_and_engine
+    now = datetime.now(UTC)
+
+    outcome = FetchOutcome(
+        jobs=[
+            RawJob(
+                external_job_id="e1",
+                canonical_url="https://acme.example.com/jobs/e1",
+                title="Job Pending",
+            ),
+            RawJob(
+                external_job_id="e2",
+                canonical_url="https://acme.example.com/jobs/e2",
+                title="Job Failed",
+            ),
+            RawJob(
+                external_job_id="e3",
+                canonical_url="https://acme.example.com/jobs/e3",
+                title="Job Done",
+            ),
+        ]
+    )
+    await repo.sync_fetch_outcome("acme", outcome, now)
+    listing = await repo.list_jobs(JobFilterParams())
+    by_ext = {j.external_job_id: j.id for j in listing.items}
+
+    await repo.apply_enrichment(by_ext["e2"], EnrichedFields(), EnrichmentStatus.FAILED)
+    await repo.apply_enrichment(
+        by_ext["e3"], EnrichedFields(role="Backend"), EnrichmentStatus.DONE
+    )
+
+    pending_only = await repo.get_pending_enrichment_jobs()
+    assert {j.external_job_id for j in pending_only} == {"e1"}
+
+    retryable = await repo.get_retryable_enrichment_jobs()
+    assert {j.external_job_id for j in retryable} == {"e1", "e2"}
