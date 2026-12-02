@@ -1,0 +1,25 @@
+{
+  "total": 4,
+  "jobPostings": [
+    {
+      "title": "Senior Software Engineer, Platform &amp; Infra",
+      "externalPath": "/job/Toronto/Senior-Software-Engineer_JR1001",
+      "locationsText": "2 Locations",
+      "postedOn": "Posted Today",
+      "bulletFields": [
+        "JR1001"
+      ]
+    },
+    {
+      "title": "Machine Learning Engineer",
+      "externalPath": "/job/Vancouver/Machine-Learning-Engineer_JR1002",
+      "locationsText": "Vancouver, BC",
+      "postedOn": "Posted Yesterday",
+      "bulletFields": [
+        "JR1002"
+      ]
+    }
+  ],
+  "facets": [],
+  "userAuthenticated": false
+}

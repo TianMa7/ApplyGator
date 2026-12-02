@@ -1,0 +1,23 @@
+{
+  "total": 0,
+  "jobPostings": [
+    {
+      "title": "Site Reliability Engineer",
+      "externalPath": "/job/Remote-Canada/Site-Reliability-Engineer_JR1003",
+      "locationsText": "Remote, Canada",
+      "postedOn": "Posted 5 Days Ago",
+      "bulletFields": [
+        "JR1003"
+      ]
+    },
+    {
+      "title": "Staff Security Analyst",
+      "externalPath": "job/Ottawa/Staff-Security-Analyst/",
+      "locationsText": "Ottawa, ON",
+      "postedOn": "Posted 30+ Days Ago",
+      "bulletFields": []
+    }
+  ],
+  "facets": [],
+  "userAuthenticated": false
+}

@@ -1,0 +1,18 @@
+{
+  "jobPostingInfo": {
+    "id": "wd-internal-1001",
+    "title": "Senior Software Engineer, Platform & Infra",
+    "jobDescription": "<p>Build resilient distributed systems &amp; APIs.</p><ul><li>Python &amp; Go</li><li>Kubernetes &amp; Terraform</li></ul><script>var tracking = '__NOISE__';</script>",
+    "location": "Toronto, ON",
+    "additionalLocations": [
+      "Montreal, QC",
+      "Toronto, ON"
+    ],
+    "postedOn": "Posted Today",
+    "startDate": "2025-03-10",
+    "timeType": "Full time",
+    "remoteType": "Hybrid",
+    "jobReqId": "JR-1001-DETAIL",
+    "department": "Platform Engineering"
+  }
+}
