@@ -1,0 +1,20 @@
+{
+  "opportunities": [
+    {
+      "Id": "33333333-aaaa-4bbb-8ccc-000000000003",
+      "Title": "QA Automation Specialist",
+      "BriefDescription": "Maintain automated regression suites &amp; CI pipelines.",
+      "PostedDate": null,
+      "FullTime": false,
+      "IsRemote": false,
+      "WorkType": "Hybrid",
+      "Department": "Quality Assurance",
+      "Locations": [
+        {
+          "LocalizedDescription": "Montreal Office"
+        }
+      ]
+    }
+  ],
+  "totalCount": 3
+}

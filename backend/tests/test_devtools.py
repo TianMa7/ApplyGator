@@ -610,3 +610,60 @@ def test_cli_dry_run_exits_zero_on_valid_report(
     result = runner.invoke(cli_app, ["dev", "dry-run", "acme"])
     assert result.exit_code == 0
     assert "Invariants: PASS" in result.output
+
+
+def test_detect_ultipro_variants_and_token_extraction() -> None:
+    board_id = "99999999-8888-7777-6666-555555555555"
+    url_ca = f"https://recruiting.ultipro.ca/ACM1001ACME/JobBoard/{board_id}/?q=&o=postedDateDesc"
+    details = detect_ats_details(url_ca)
+    assert details.ats_type == "ultipro"
+    assert details.token == f"ACM1001ACME/{board_id}"
+    assert details.api_method == "POST"
+    assert (
+        details.api_url
+        == f"https://recruiting.ultipro.ca/ACM1001ACME/JobBoard/{board_id}/JobBoardView/LoadSearchResults"
+    )
+    assert details.api_payload is not None
+    assert details.api_payload["opportunitySearch"]["Top"] == 50
+    assert details.config_hints == {
+        "host": "recruiting.ultipro.ca",
+        "tenant": "ACM1001ACME",
+        "board_id": board_id,
+    }
+    assert derive_company_id(url_ca) == "acm1001acme"
+
+    embedded_html = (
+        f'<iframe src="https://recruiting2.ultipro.com/TEN2000/JobBoard/{board_id}/"></iframe>'
+    )
+    embedded = detect_ats_details("https://careers.example.com/jobs", embedded_html)
+    assert embedded.ats_type == "ultipro"
+    assert embedded.config_hints["host"] == "recruiting2.ultipro.com"
+    assert embedded.config_hints["tenant"] == "TEN2000"
+    assert embedded.config_hints["board_id"] == board_id
+
+
+async def test_inspect_ultipro_probes_load_search_results_and_saves_json(tmp_path: Path) -> None:
+    board_id = "99999999-8888-7777-6666-555555555555"
+    careers_url = f"https://recruiting2.ultipro.com/ACM2002/JobBoard/{board_id}/"
+    api_url = (
+        f"https://recruiting2.ultipro.com/ACM2002/JobBoard/{board_id}/JobBoardView/LoadSearchResults"
+    )
+    fake_http = _FakeHttpClient(
+        text_responses={careers_url: "<html><body>UltiPro Board</body></html>"},
+        post_json_responses={
+            api_url: {"opportunities": [{"Id": "1", "Title": "Engineer"}], "totalCount": 1}
+        },
+    )
+
+    result = await inspect_careers_url(
+        careers_url,
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+    assert result.detection.ats_type == "ultipro"
+    assert result.snapshot_format == "json"
+    assert result.snapshot_path == tmp_path / "acm2002" / "snapshot.json"
+    saved = json.loads(result.snapshot_path.read_text(encoding="utf-8"))
+    assert saved["totalCount"] == 1
+    assert len(fake_http.post_json_calls) == 1
+    assert fake_http.post_json_calls[0][0] == api_url

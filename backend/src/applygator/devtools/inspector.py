@@ -68,6 +68,15 @@ _SMARTRECRUITERS_BOARD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ULTIPRO_BOARD_RE = re.compile(
+    r"https?://([A-Za-z0-9-]+\.ultipro\.(?:com|ca))/([A-Za-z0-9_-]+)/JobBoard/([0-9a-fA-F-]{8,})",
+    re.IGNORECASE,
+)
+_ULTIPRO_HOST_RE = re.compile(
+    r"https?://([A-Za-z0-9-]+\.ultipro\.(?:com|ca))(?:/([A-Za-z0-9_-]+))?",
+    re.IGNORECASE,
+)
+
 
 class AtsDetectionResult(BaseModel):
     """Structured result of ATS detection and board token/slug extraction."""
@@ -372,6 +381,97 @@ def _extract_smartrecruiters(url: str, html: str) -> AtsDetectionResult | None:
     )
 
 
+def _extract_ultipro(url: str, html: str) -> AtsDetectionResult | None:
+    up_host: str | None = None
+    tenant: str | None = None
+    board_id: str | None = None
+
+    for source in (url, html):
+        if not source:
+            continue
+        board_match = _ULTIPRO_BOARD_RE.search(source)
+        if board_match:
+            up_host = board_match.group(1).lower()
+            tenant = board_match.group(2)
+            board_id = board_match.group(3)
+            break
+
+    if up_host is None:
+        for source in (url, html):
+            if not source:
+                continue
+            host_match = _ULTIPRO_HOST_RE.search(source)
+            if host_match:
+                up_host = host_match.group(1).lower()
+                tenant = host_match.group(2)
+                break
+
+    lower_url = url.lower()
+    lower_html = html.lower()
+    detected = (
+        up_host is not None
+        or "ultipro.com" in lower_url
+        or "ultipro.ca" in lower_url
+        or "ultipro.com" in lower_html
+        or "ultipro.ca" in lower_html
+    )
+    if not detected:
+        return None
+
+    token: str | None = None
+    if tenant and board_id:
+        token = f"{tenant}/{board_id}"
+    elif tenant:
+        token = tenant
+
+    api_url: str | None = None
+    api_payload: dict[str, Any] | None = None
+    if up_host and tenant and board_id:
+        api_url = (
+            f"https://{up_host}/{tenant}/JobBoard/{board_id}/JobBoardView/LoadSearchResults"
+        )
+        api_payload = {
+            "opportunitySearch": {
+                "Top": 50,
+                "Skip": 0,
+                "QueryString": "",
+                "OrderBy": [
+                    {
+                        "Value": "postedDateDesc",
+                        "PropertyName": "PostedDate",
+                        "Ascending": False,
+                    }
+                ],
+                "Filters": [],
+            },
+            "matchCriteria": {
+                "PreferredJobs": [],
+                "Educations": [],
+                "LicenseAndCertifications": [],
+                "Skills": [],
+                "hasNoLicenses": False,
+                "SkippedSkills": [],
+            },
+        }
+
+    hints: dict[str, Any] = {}
+    if up_host:
+        hints["host"] = up_host
+    if tenant:
+        hints["tenant"] = tenant
+    if board_id:
+        hints["board_id"] = board_id
+
+    return AtsDetectionResult(
+        ats_type="ultipro",
+        token=token,
+        api_url=api_url,
+        api_method="POST" if api_url else "GET",
+        api_payload=api_payload,
+        config_hints=hints,
+    )
+
+
 def detect_ats_details(url: str, html: str | None = None) -> AtsDetectionResult:
     """Detect known ATS provider, board token/slug, and public JSON endpoint."""
     html_text = html or ""
@@ -381,6 +481,7 @@ def detect_ats_details(url: str, html: str | None = None) -> AtsDetectionResult:
         _extract_ashby,
         _extract_workday,
         _extract_smartrecruiters,
+        _extract_ultipro,
     ):
         result = extractor(url, html_text)
         if result is not None:
@@ -397,7 +498,7 @@ def derive_company_id(url: str) -> str:
     """Derive a filesystem-safe slug from a careers URL or hosted ATS board URL."""
     details = detect_ats_details(url)
     if details.ats_type and details.token:
-        if details.ats_type == "workday":
+        if details.ats_type in {"workday", "ultipro"}:
             tenant = details.config_hints.get("tenant") or details.token.split("/")[0]
             return _sanitize_slug(str(tenant))
         return _sanitize_slug(details.token)

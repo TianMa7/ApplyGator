@@ -1,0 +1,51 @@
+{
+  "opportunities": [
+    {
+      "Id": "11111111-aaaa-4bbb-8ccc-000000000001",
+      "Title": "Senior Platform Engineer &amp; Architect",
+      "BriefDescription": "&lt;p&gt;Brief summary of platform engineering role.&lt;/p&gt;",
+      "PostedDate": "2025-02-18T11:30:00-05:00",
+      "FullTime": true,
+      "IsRemote": false,
+      "JobCategoryName": "Engineering",
+      "Locations": [
+        {
+          "LocalizedName": "Toronto, ON, CAN",
+          "LocalizedDescription": "Toronto HQ",
+          "Address": {
+            "City": "Toronto",
+            "State": { "Code": "ON", "Name": "Ontario" },
+            "Country": { "Code": "CAN", "Name": "Canada" }
+          }
+        },
+        {
+          "LocalizedName": "toronto, on, can",
+          "LocalizedDescription": "Duplicate case"
+        },
+        {
+          "LocalizedName": null,
+          "Address": {
+            "City": "Ottawa",
+            "State": { "Code": "ON", "Name": "Ontario" },
+            "Country": { "Code": "CAN", "Name": "Canada" }
+          }
+        }
+      ]
+    },
+    {
+      "Id": "22222222-aaaa-4bbb-8ccc-000000000002",
+      "Title": "Machine Learning Intern (Summer)",
+      "BriefDescription": "<p>Work on <strong>applied ML</strong> &amp; evaluation pipelines.</p>",
+      "PostedDate": "2025-02-20T00:00:00Z",
+      "FullTime": true,
+      "IsRemote": true,
+      "JobCategoryName": "Data Science",
+      "Locations": [
+        {
+          "LocalizedName": "Remote - North America"
+        }
+      ]
+    }
+  ],
+  "totalCount": 3
+}
