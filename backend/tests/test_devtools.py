@@ -10,6 +10,7 @@ import pytest
 from applygator.core.config import CompanyConfig
 from applygator.core.schemas import FetchOutcome, FetchStats, RawJob
 from applygator.devtools.dry_run import (
+    DryRunReport,
     execute_dry_run,
     format_dry_run_report,
     run_dry_run,
@@ -531,3 +532,81 @@ async def test_run_dry_run_backward_compatible_wrapper(
     assert len(outcome.jobs) == 1
     assert outcome.stats.jobs_found == 1
     assert outcome.stats.pages_fetched == 1
+
+
+def test_cli_dry_run_exits_nonzero_on_invalid_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from applygator.cli import app as cli_app
+    from typer.testing import CliRunner
+
+    company = CompanyConfig(
+        id="broken",
+        name="Broken Corp",
+        careers_url="https://broken.example.com/careers",
+        fetcher_type="greenhouse",
+    )
+    bad_report = DryRunReport(
+        company_id="broken",
+        fetcher_type="greenhouse",
+        outcome=FetchOutcome(
+            jobs=[RawJob(external_job_id="1", canonical_url="not-a-url", title="")],
+            stats=FetchStats(pages_fetched=1, jobs_found=1, duration_ms=12),
+        ),
+        duration_ms=12,
+        violations=validate_raw_jobs(
+            [RawJob(external_job_id="1", canonical_url="not-a-url", title="")]
+        ),
+    )
+
+    async def _fake_execute(_company: CompanyConfig) -> DryRunReport:
+        return bad_report
+
+    monkeypatch.setattr("applygator.cli.load_companies_config", lambda _path: [company])
+    monkeypatch.setattr("applygator.cli.execute_dry_run", _fake_execute)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_app, ["dev", "dry-run", "broken"])
+    assert result.exit_code == 1
+    assert "Invariants: FAIL" in result.output
+
+
+def test_cli_dry_run_exits_zero_on_valid_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from applygator.cli import app as cli_app
+    from typer.testing import CliRunner
+
+    company = CompanyConfig(
+        id="acme",
+        name="Acme Corp",
+        careers_url="https://boards.greenhouse.io/acme",
+        fetcher_type="greenhouse",
+    )
+    good_job = RawJob(
+        external_job_id="1",
+        canonical_url="https://boards.greenhouse.io/acme/jobs/1",
+        title="Backend Engineer",
+        location="Remote",
+    )
+    good_report = DryRunReport(
+        company_id="acme",
+        fetcher_type="greenhouse",
+        outcome=FetchOutcome(
+            jobs=[good_job],
+            stats=FetchStats(pages_fetched=1, jobs_found=1, duration_ms=5),
+        ),
+        duration_ms=5,
+        violations=[],
+    )
+
+    async def _fake_execute(_company: CompanyConfig) -> DryRunReport:
+        return good_report
+
+    monkeypatch.setattr("applygator.cli.load_companies_config", lambda _path: [company])
+    monkeypatch.setattr("applygator.cli.execute_dry_run", _fake_execute)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_app, ["dev", "dry-run", "acme"])
+    assert result.exit_code == 0
+    assert "Invariants: PASS" in result.output

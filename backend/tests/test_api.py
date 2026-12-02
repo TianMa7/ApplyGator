@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
-from applygator.core.config import CompanyConfig
+import pytest
+from applygator.api.app import create_app
+from applygator.core.config import AppSettings, CompanyConfig
 from applygator.core.schemas import FetchOutcome, JobUserStatus, RawJob
 from applygator.fetchers.base import BaseFetcher
-from applygator.fetchers.registry import register_fetcher
+from applygator.fetchers.registry import (
+    _FETCHER_REGISTRY,
+    discover_fetchers,
+    list_fetchers,
+)
 
 
 async def test_health_and_openapi(api_client) -> None:
@@ -67,15 +74,18 @@ async def test_jobs_list_detail_and_patch(api_client) -> None:
     assert patch_resp.json()["is_saved"] is True
 
 
-async def test_concurrent_refresh_returns_202_and_409(api_client) -> None:
+async def test_concurrent_refresh_returns_202_and_409(
+    api_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client, _ = api_client
     gate = asyncio.Event()
 
-    @register_fetcher("greenhouse")
     class _GatedFetcher(BaseFetcher):
         async def fetch(self, company: CompanyConfig) -> FetchOutcome:
             await gate.wait()
             return FetchOutcome(jobs=[])
+
+    monkeypatch.setitem(_FETCHER_REGISTRY, "greenhouse", _GatedFetcher)
 
     resp1, resp2 = await asyncio.gather(
         client.post("/api/v1/refresh"),
@@ -90,3 +100,34 @@ async def test_concurrent_refresh_returns_202_and_409(api_client) -> None:
     resp3 = await client.post("/api/v1/refresh")
     assert resp3.status_code == 202
     await asyncio.sleep(0.05)
+
+
+def test_discover_fetchers_registers_core_ats_adapters() -> None:
+    discover_fetchers()
+    registered = set(list_fetchers())
+    assert {"greenhouse", "lever", "ashby"}.issubset(registered)
+
+
+async def test_lifespan_shutdown_calls_orchestrator_shutdown(tmp_path: Path) -> None:
+    db_path = tmp_path / "shutdown_test.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text("companies: []\n", encoding="utf-8")
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+    shutdown_called = False
+
+    async with app.router.lifespan_context(app):
+        original_shutdown = app.state.orchestrator.shutdown
+
+        async def _tracked_shutdown() -> None:
+            nonlocal shutdown_called
+            shutdown_called = True
+            await original_shutdown()
+
+        app.state.orchestrator.shutdown = _tracked_shutdown
+
+    assert shutdown_called is True

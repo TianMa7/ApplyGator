@@ -11,9 +11,8 @@ import typer
 import uvicorn
 
 from applygator.core.config import AppSettings, load_companies_config
-from applygator.core.http import HttpClient
-from applygator.devtools.dry_run import run_dry_run
-from applygator.devtools.inspector import derive_company_id, detect_ats, save_snapshot
+from applygator.devtools.dry_run import execute_dry_run, format_dry_run_report
+from applygator.devtools.inspector import format_inspect_report, inspect_careers_url
 
 app = typer.Typer(name="applygator", help="ApplyGator job aggregator CLI.")
 dev_app = typer.Typer(name="dev", help="Developer inspection and offline schema tools.")
@@ -37,17 +36,8 @@ def dev_inspect(
     ] = None,
 ) -> None:
     """Fetch a careers URL, detect known ATS, and save a snapshot fixture."""
-    slug = company_id or derive_company_id(careers_url)
-
-    async def _fetch() -> str:
-        async with HttpClient() as client:
-            return await client.get_text(careers_url)
-
-    html = asyncio.run(_fetch())
-    ats = detect_ats(careers_url, html)
-    saved = save_snapshot(slug, html, ext="html")
-    typer.echo(f"Saved snapshot: {saved}")
-    typer.echo(f"Detected ATS: {ats or 'none (custom fetcher candidate)'}")
+    result = asyncio.run(inspect_careers_url(careers_url, company_id=company_id))
+    typer.echo(format_inspect_report(result))
 
 
 @dev_app.command("dry-run")
@@ -65,13 +55,10 @@ def dev_dry_run(
         )
         raise typer.Exit(code=1)
 
-    outcome = asyncio.run(run_dry_run(match))
-    typer.echo(
-        f"Jobs found: {len(outcome.jobs)} | Pages: {outcome.stats.pages_fetched} "
-        f"| Error: {outcome.error}"
-    )
-    for job in outcome.jobs[:3]:
-        typer.echo(f" - {job.title} ({job.location or 'N/A'}) -> {job.canonical_url}")
+    report = asyncio.run(execute_dry_run(match))
+    typer.echo(format_dry_run_report(report))
+    if not report.is_valid:
+        raise typer.Exit(code=1)
 
 
 @dev_app.command("export-openapi")

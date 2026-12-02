@@ -69,6 +69,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             yield
         finally:
             scheduler.shutdown(wait=False)
+            await orchestrator.shutdown()
             await engine.dispose()
 
     app = FastAPI(
