@@ -1,0 +1,533 @@
+"""Offline unit tests for ApplyGator devtools (ATS inspector and dry-run)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from applygator.core.config import CompanyConfig
+from applygator.core.schemas import FetchOutcome, FetchStats, RawJob
+from applygator.devtools.dry_run import (
+    execute_dry_run,
+    format_dry_run_report,
+    run_dry_run,
+    validate_raw_jobs,
+)
+from applygator.devtools.inspector import (
+    derive_company_id,
+    detect_ats,
+    detect_ats_details,
+    format_inspect_report,
+    inspect_careers_url,
+    save_snapshot,
+)
+from applygator.fetchers.base import BaseFetcher
+
+
+class _FakeHttpClient:
+    """In-memory mock matching the HttpClient async interface (zero live network)."""
+
+    def __init__(
+        self,
+        *,
+        text_responses: dict[str, str] | None = None,
+        json_responses: dict[str, Any] | None = None,
+        post_json_responses: dict[str, Any] | None = None,
+        fail_urls: set[str] | None = None,
+    ) -> None:
+        self._text = text_responses or {}
+        self._json = json_responses or {}
+        self._post_json = post_json_responses or {}
+        self._fail_urls = fail_urls or set()
+        self.get_text_calls: list[str] = []
+        self.get_json_calls: list[str] = []
+        self.post_json_calls: list[tuple[str, Any]] = []
+
+    async def get_text(self, url: str, **kwargs: Any) -> str:
+        self.get_text_calls.append(url)
+        if url in self._fail_urls:
+            raise RuntimeError(f"Mock GET text failure for {url}")
+        return self._text[url]
+
+    async def get_json(self, url: str, **kwargs: Any) -> Any:
+        self.get_json_calls.append(url)
+        if url in self._fail_urls:
+            raise RuntimeError(f"Mock GET JSON failure for {url}")
+        return self._json[url]
+
+    async def post_json(
+        self,
+        url: str,
+        json_body: dict[str, Any] | list[Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        self.post_json_calls.append((url, json_body))
+        if url in self._fail_urls:
+            raise RuntimeError(f"Mock POST JSON failure for {url}")
+        return self._post_json[url]
+
+
+class _StubFetcher(BaseFetcher):
+    """Deterministic in-memory fetcher for offline dry-run tests."""
+
+    def __init__(self, outcome: FetchOutcome) -> None:
+        self._outcome = outcome
+
+    async def fetch(self, company: CompanyConfig) -> FetchOutcome:
+        return self._outcome
+
+
+# ---------------------------------------------------------------------------
+# ATS Detection & Token Extraction
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_token", "expected_api"),
+    [
+        (
+            "https://boards.greenhouse.io/stripe",
+            "stripe",
+            "https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=true",
+        ),
+        (
+            "https://job-boards.greenhouse.io/airbnb/jobs/12345",
+            "airbnb",
+            "https://boards-api.greenhouse.io/v1/boards/airbnb/jobs?content=true",
+        ),
+        (
+            "https://boards.greenhouse.io/embed/job_board?for=figma",
+            "figma",
+            "https://boards-api.greenhouse.io/v1/boards/figma/jobs?content=true",
+        ),
+        (
+            "https://boards-api.greenhouse.io/v1/boards/databricks/jobs",
+            "databricks",
+            "https://boards-api.greenhouse.io/v1/boards/databricks/jobs?content=true",
+        ),
+    ],
+)
+def test_detect_greenhouse_variants(
+    url: str, expected_token: str, expected_api: str
+) -> None:
+    details = detect_ats_details(url)
+    assert details.ats_type == "greenhouse"
+    assert details.token == expected_token
+    assert details.api_url == expected_api
+    assert details.api_method == "GET"
+    assert details.config_hints == {"board_token": expected_token}
+    assert detect_ats(url) == "greenhouse"
+
+
+def test_detect_greenhouse_embedded_in_html() -> None:
+    html = (
+        '<html><script src="https://boards.greenhouse.io/embed/job_board/js?for=acme_corp">'
+        "</script></html>"
+    )
+    details = detect_ats_details("https://acme.example.com/careers", html)
+    assert details.ats_type == "greenhouse"
+    assert details.token == "acme_corp"
+    assert (
+        details.api_url
+        == "https://boards-api.greenhouse.io/v1/boards/acme_corp/jobs?content=true"
+    )
+
+
+def test_detect_lever_us_and_eu() -> None:
+    us = detect_ats_details("https://jobs.lever.co/netflix/abc-123")
+    assert us.ats_type == "lever"
+    assert us.token == "netflix"
+    assert us.api_url == "https://api.lever.co/v0/postings/netflix?mode=json"
+    assert us.config_hints == {"site": "netflix"}
+
+    eu = detect_ats_details("https://jobs.eu.lever.co/eurocorp")
+    assert eu.ats_type == "lever"
+    assert eu.token == "eurocorp"
+    assert eu.api_url == "https://api.eu.lever.co/v0/postings/eurocorp?mode=json"
+    assert eu.config_hints == {"site": "eurocorp", "region": "eu"}
+
+
+def test_detect_ashby_url_and_html() -> None:
+    direct = detect_ats_details("https://jobs.ashbyhq.com/linear")
+    assert direct.ats_type == "ashby"
+    assert direct.token == "linear"
+    assert direct.api_url == "https://api.ashbyhq.com/posting-api/job-board/linear"
+    assert direct.config_hints == {"board_name": "linear"}
+
+    html = '<iframe src="https://jobs.ashbyhq.com/notion?embed"></iframe>'
+    embedded = detect_ats_details("https://notion.so/careers", html)
+    assert embedded.ats_type == "ashby"
+    assert embedded.token == "notion"
+
+
+def test_detect_workday_board_and_cxs() -> None:
+    board = detect_ats_details("https://acme.wd5.myworkdayjobs.com/en-US/External")
+    assert board.ats_type == "workday"
+    assert board.token == "acme/External"
+    assert board.api_url == "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/jobs"
+    assert board.api_method == "POST"
+    assert board.api_payload == {
+        "appliedFacets": {},
+        "limit": 20,
+        "offset": 0,
+        "searchText": "",
+    }
+    assert board.config_hints == {
+        "host": "acme.wd5.myworkdayjobs.com",
+        "tenant": "acme",
+        "site": "External",
+    }
+
+    cxs = detect_ats_details("https://corp.wd1.myworkdayjobs.com/wday/cxs/corp/Careers/jobs")
+    assert cxs.ats_type == "workday"
+    assert cxs.token == "corp/Careers"
+    assert cxs.api_url == "https://corp.wd1.myworkdayjobs.com/wday/cxs/corp/Careers/jobs"
+
+
+def test_detect_smartrecruiters_url_and_html() -> None:
+    direct = detect_ats_details("https://careers.smartrecruiters.com/Visa")
+    assert direct.ats_type == "smartrecruiters"
+    assert direct.token == "Visa"
+    assert (
+        direct.api_url
+        == "https://api.smartrecruiters.com/v1/companies/Visa/postings?limit=100"
+    )
+    assert direct.config_hints == {"company_identifier": "Visa"}
+
+    html = (
+        '<a href="https://api.smartrecruiters.com/v1/companies/BoschGroup/postings">Jobs</a>'
+    )
+    embedded = detect_ats_details("https://bosch.example.com/jobs", html)
+    assert embedded.ats_type == "smartrecruiters"
+    assert embedded.token == "BoschGroup"
+
+
+def test_detect_unknown_custom_site() -> None:
+    details = detect_ats_details(
+        "https://custom.example.com/careers",
+        "<html><body><h1>Open Roles</h1><p>Enjoy your workday with us!</p></body></html>",
+    )
+    assert details.ats_type is None
+    assert details.token is None
+    assert details.api_url is None
+
+
+def test_derive_company_id_prefers_ats_token_and_sanitizes() -> None:
+    assert derive_company_id("https://boards.greenhouse.io/stripe") == "stripe"
+    assert derive_company_id("https://acme.wd5.myworkdayjobs.com/en-US/External") == "acme"
+    assert derive_company_id("https://careers.my-startup.io/openings") == "my_startup"
+    assert derive_company_id("https://www.example-corp.com/jobs") == "example_corp"
+
+
+# ---------------------------------------------------------------------------
+# Snapshot Saving & inspect_careers_url (Mocked HTTP)
+# ---------------------------------------------------------------------------
+
+
+def test_save_snapshot_json_and_html(tmp_path: Path) -> None:
+    json_path = save_snapshot("acme", {"jobs": [{"id": 1}]}, ext="json", fixtures_root=tmp_path)
+    assert json_path == tmp_path / "acme" / "snapshot.json"
+    assert json.loads(json_path.read_text(encoding="utf-8")) == {"jobs": [{"id": 1}]}
+
+    html_path = save_snapshot("beta", "<html><body>Jobs</body></html>", fixtures_root=tmp_path)
+    assert html_path == tmp_path / "beta" / "snapshot.html"
+    assert "Jobs" in html_path.read_text(encoding="utf-8")
+
+
+async def test_inspect_careers_url_probes_greenhouse_json_directly(tmp_path: Path) -> None:
+    api_url = "https://boards-api.greenhouse.io/v1/boards/stripe/jobs?content=true"
+    fake_http = _FakeHttpClient(
+        json_responses={
+            api_url: {
+                "jobs": [
+                    {"id": 101, "title": "Software Engineer"},
+                    {"id": 102, "title": "ML Engineer"},
+                ]
+            }
+        }
+    )
+
+    result = await inspect_careers_url(
+        "https://boards.greenhouse.io/stripe",
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+
+    assert result.company_id == "stripe"
+    assert result.detection.ats_type == "greenhouse"
+    assert result.detection.token == "stripe"
+    assert result.snapshot_format == "json"
+    assert result.snapshot_path == tmp_path / "stripe" / "snapshot.json"
+    assert result.probed_api is True
+    assert result.probe_error is None
+    assert result.probe_job_count == 2
+    assert fake_http.get_json_calls == [api_url]
+    assert fake_http.get_text_calls == []
+
+    report = format_inspect_report(result)
+    assert "Detected ATS: greenhouse" in report
+    assert "ATS Token: stripe" in report
+    assert "(2 jobs)" in report
+    assert "snapshot.json (json)" in report
+
+
+async def test_inspect_careers_url_probes_workday_via_post_json(tmp_path: Path) -> None:
+    cxs_url = "https://acme.wd1.myworkdayjobs.com/wday/cxs/acme/External/jobs"
+    fake_http = _FakeHttpClient(
+        post_json_responses={
+            cxs_url: {"total": 14, "jobPostings": [{"title": "Backend Intern"}]}
+        }
+    )
+
+    result = await inspect_careers_url(
+        "https://acme.wd1.myworkdayjobs.com/en-US/External",
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+
+    assert result.detection.ats_type == "workday"
+    assert result.snapshot_format == "json"
+    assert result.probed_api is True
+    assert result.probe_job_count == 14
+    assert len(fake_http.post_json_calls) == 1
+    assert fake_http.post_json_calls[0][0] == cxs_url
+
+
+async def test_inspect_careers_url_discovers_embedded_ats_then_probes_json(
+    tmp_path: Path,
+) -> None:
+    careers_url = "https://startup.example.com/careers"
+    lever_api = "https://api.lever.co/v0/postings/startup-inc?mode=json"
+    fake_http = _FakeHttpClient(
+        text_responses={
+            careers_url: (
+                '<html><body><a href="https://jobs.lever.co/startup-inc">Apply</a></body></html>'
+            )
+        },
+        json_responses={
+            lever_api: [{"id": "a", "text": "SWE Intern"}, {"id": "b", "text": "SRE"}]
+        },
+    )
+
+    result = await inspect_careers_url(
+        careers_url,
+        company_id="startup_inc",
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+
+    assert result.company_id == "startup_inc"
+    assert result.detection.ats_type == "lever"
+    assert result.detection.token == "startup-inc"
+    assert result.snapshot_format == "json"
+    assert result.snapshot_path == tmp_path / "startup_inc" / "snapshot.json"
+    assert result.probe_job_count == 2
+    assert fake_http.get_text_calls == [careers_url]
+    assert fake_http.get_json_calls == [lever_api]
+
+
+async def test_inspect_careers_url_falls_back_to_html_when_probe_fails(
+    tmp_path: Path,
+) -> None:
+    careers_url = "https://boards.greenhouse.io/privateco"
+    api_url = "https://boards-api.greenhouse.io/v1/boards/privateco/jobs?content=true"
+    fake_http = _FakeHttpClient(
+        text_responses={careers_url: "<html><body>Private Board</body></html>"},
+        fail_urls={api_url},
+    )
+
+    result = await inspect_careers_url(
+        careers_url,
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+
+    assert result.detection.ats_type == "greenhouse"
+    assert result.probed_api is True
+    assert result.probe_error is not None
+    assert result.snapshot_format == "html"
+    assert result.snapshot_path == tmp_path / "privateco" / "snapshot.html"
+    assert "Private Board" in result.snapshot_path.read_text(encoding="utf-8")
+
+
+async def test_inspect_careers_url_custom_html_and_custom_json(tmp_path: Path) -> None:
+    html_url = "https://custom.example.com/careers"
+    json_url = "https://api.custom.example.com/jobs.json"
+    fake_http = _FakeHttpClient(
+        text_responses={
+            html_url: "<html><body><div>Custom Careers Page</div></body></html>",
+            json_url: '{"jobs": [{"title": "Platform Engineer"}]}',
+        }
+    )
+
+    html_result = await inspect_careers_url(
+        html_url,
+        company_id="custom_html",
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+    assert html_result.detection.ats_type is None
+    assert html_result.snapshot_format == "html"
+    assert html_result.snapshot_path == tmp_path / "custom_html" / "snapshot.html"
+
+    json_result = await inspect_careers_url(
+        json_url,
+        company_id="custom_json",
+        fixtures_root=tmp_path,
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+    assert json_result.detection.ats_type is None
+    assert json_result.snapshot_format == "json"
+    assert json_result.snapshot_path == tmp_path / "custom_json" / "snapshot.json"
+    assert json_result.probe_job_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Dry-Run Execution, Invariants, and Reporting
+# ---------------------------------------------------------------------------
+
+
+def test_validate_raw_jobs_detects_all_invariant_violations() -> None:
+    jobs = [
+        RawJob(
+            external_job_id="100",
+            canonical_url="https://acme.example.com/jobs/100",
+            title="Software Engineer",
+        ),
+        RawJob(
+            external_job_id="101",
+            canonical_url="/relative/path",
+            title="   ",
+        ),
+        RawJob(
+            external_job_id="100",
+            canonical_url="https://acme.example.com/jobs/100-dup",
+            title="Duplicate External ID",
+        ),
+        RawJob(
+            external_job_id=None,
+            canonical_url="https://acme.example.com/jobs/no-id",
+            title="No External ID 1",
+        ),
+        RawJob(
+            external_job_id=None,
+            canonical_url="https://acme.example.com/jobs/no-id",
+            title="No External ID 2",
+        ),
+    ]
+
+    violations = validate_raw_jobs(jobs)
+    codes = [(v.index, v.code) for v in violations]
+    assert codes == [
+        (1, "empty_title"),
+        (1, "invalid_url"),
+        (2, "duplicate_key"),
+        (4, "duplicate_key"),
+    ]
+
+
+async def test_execute_dry_run_measures_duration_and_formats_three_samples() -> None:
+    company = CompanyConfig(
+        id="acme",
+        name="Acme Corp",
+        careers_url="https://boards.greenhouse.io/acme",
+        fetcher_type="greenhouse",
+    )
+    jobs = [
+        RawJob(
+            external_job_id=f"job-{i}",
+            canonical_url=f"https://boards.greenhouse.io/acme/jobs/{i}",
+            title=f"Engineer {i}",
+            location="Remote",
+        )
+        for i in range(1, 6)
+    ]
+    stub = _StubFetcher(
+        FetchOutcome(
+            jobs=jobs,
+            stats=FetchStats(pages_fetched=2, jobs_found=0, duration_ms=0),
+        )
+    )
+
+    report = await execute_dry_run(company, fetcher=stub)
+
+    assert report.is_valid is True
+    assert report.duration_ms >= 0
+    assert report.outcome.stats.pages_fetched == 2
+    assert report.outcome.stats.jobs_found == 5
+    assert report.outcome.stats.duration_ms == report.duration_ms
+    assert report.violations == []
+
+    formatted = format_dry_run_report(report)
+    assert "Jobs found: 5 | Pages: 2" in formatted
+    assert f"Duration: {report.duration_ms} ms" in formatted
+    assert "Invariants: PASS (0 violations)" in formatted
+    assert "Sample jobs (showing 3 of 5):" in formatted
+    assert "Engineer 1" in formatted
+    assert "Engineer 3" in formatted
+    assert "Engineer 4" not in formatted
+
+
+async def test_execute_dry_run_reports_violations_and_errors() -> None:
+    company = CompanyConfig(
+        id="broken",
+        name="Broken Corp",
+        careers_url="https://broken.example.com/careers",
+        fetcher_type="custom_broken",
+    )
+    stub = _StubFetcher(
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="dup",
+                    canonical_url="not-a-url",
+                    title="",
+                ),
+                RawJob(
+                    external_job_id="dup",
+                    canonical_url="https://broken.example.com/jobs/2",
+                    title="Valid Title",
+                ),
+            ],
+            stats=FetchStats(pages_fetched=1),
+            error="Partial pagination failure",
+        )
+    )
+
+    report = await execute_dry_run(company, fetcher=stub)
+    assert report.is_valid is False
+    assert len(report.violations) == 3
+
+    formatted = format_dry_run_report(report)
+    assert "Error: Partial pagination failure" in formatted
+    assert "Invariants: FAIL (3 violations)" in formatted
+    assert "[empty_title]" in formatted
+    assert "[invalid_url]" in formatted
+    assert "[duplicate_key]" in formatted
+
+
+async def test_run_dry_run_backward_compatible_wrapper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    company = CompanyConfig(
+        id="acme",
+        name="Acme Corp",
+        careers_url="https://boards.greenhouse.io/acme",
+        fetcher_type="greenhouse",
+    )
+    expected_job = RawJob(
+        external_job_id="1",
+        canonical_url="https://boards.greenhouse.io/acme/jobs/1",
+        title="Software Engineer",
+    )
+    stub = _StubFetcher(
+        FetchOutcome(jobs=[expected_job], stats=FetchStats(pages_fetched=1))
+    )
+    monkeypatch.setattr("applygator.devtools.dry_run.get_fetcher", lambda _name: stub)
+
+    outcome = await run_dry_run(company)
+    assert len(outcome.jobs) == 1
+    assert outcome.stats.jobs_found == 1
+    assert outcome.stats.pages_fetched == 1
