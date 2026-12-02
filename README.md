@@ -1,2 +1,182 @@
 # ApplyGator
-Job aggregator for the companies I want to work for
+
+Self-hosted, single-user job board aggregator that monitors company career pages, normalizes postings into filterable fields, and tracks persistent application status.
+
+## Overview & Key Capabilities
+
+- **Single-worker self-hosted architecture:** Runs FastAPI, APScheduler 3.x (`AsyncIOScheduler`), and the compiled React dashboard in one container.
+- **Built-in ATS adapters + browser fallback:** Native public API fetchers for `greenhouse`, `lever`, `ashby`, and `ultipro` (UKG Pro), plus a CSS-selector-driven `custom_browser` fetcher backed by Playwright for JS-rendered career pages.
+- **SQLite WAL persistence:** SQLAlchemy 2.1 (`aiosqlite`) with WAL mode, foreign keys enforced, deduplication by `(company_id, external_job_id)` / `(company_id, canonical_url)`, and safe expiration (2 consecutive clean misses + anomaly drop protection).
+- **Two-stage enrichment:** Deterministic regex/keyword extraction runs first on every new or updated posting, followed by optional batched OpenAI-compatible AI enrichment for remaining ambiguous fields.
+- **Live React dashboard:** Server-side SQL filtering and pagination over `/api/v1/jobs`, persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), single-flight manual refresh (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
+
+---
+
+## Quick Start with Docker (Recommended)
+
+### 1. Create your configuration
+
+```bash
+cp config/companies.example.yaml config/companies.yaml
+```
+
+Edit `config/companies.yaml` to add your target companies and set `enabled: true` on the ones you want to monitor.
+
+Optionally create a `.env` file in the repository root for AI enrichment or custom ports:
+
+```dotenv
+APPLYGATOR_AI_API_KEY=sk-...
+APPLYGATOR_AI_MODEL=gpt-4o-mini
+APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS=6
+APPLYGATOR_PORT=8000
+```
+
+### 2. Start the container
+
+**Default `:slim` build** (recommended when using `greenhouse`, `lever`, `ashby`, and `ultipro` only):
+
+```bash
+docker compose -f docker/docker-compose.yml up -d
+```
+
+**`:full` Playwright build** (required if any enabled company uses `fetcher_type: custom_browser`):
+
+```bash
+BUILD_TARGET=full docker compose -f docker/docker-compose.yml up -d --build
+```
+
+> On Windows PowerShell:
+> ```powershell
+> $env:BUILD_TARGET = "full"
+> docker compose -f docker/docker-compose.yml up -d --build
+> ```
+
+`docker/docker-compose.yml` configures `shm_size: "1gb"` for headless Chromium stability in `:full` builds, persists SQLite WAL files via `./data:/app/data`, and mounts `./config:/app/config:ro` read-only.
+
+### 3. Open the dashboard
+
+- **Dashboard UI:** [http://localhost:8000](http://localhost:8000)
+- **Healthcheck endpoint:** [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
+
+---
+
+## Configuration Reference
+
+### Supported Fetchers (`config/companies.yaml`)
+
+See [`config/companies.example.yaml`](config/companies.example.yaml) for full annotated examples of all 5 providers.
+
+| `fetcher_type` | Target Platform | Canonical `config` Keys | Optional `config` Keys |
+| :--- | :--- | :--- | :--- |
+| `greenhouse` | Greenhouse Job Board API | `board_token` *(or inferred from `careers_url`)* | — |
+| `lever` | Lever Postings API | `site` *(or inferred from `careers_url`)* | `region` (`eu`), `page_size`, `max_pages` |
+| `ashby` | Ashby Job Board Posting API | `job_board_name` *(or inferred from `careers_url`)* | — |
+| `ultipro` | UKG Pro / UltiPro Recruiting | `host`, `tenant`, `board_id`, `fetch_details` *(default `true`)* | `page_size`, `max_pages` |
+| `custom_browser` | JS-rendered custom career pages (Playwright) | `item_selector`, `title_selector`, `link_selector`, `location_selector`, `department_selector`, `employment_type_selector`, `work_type_selector`, `description_selector`, `posted_date_selector`, `id_attribute`, `fetch_detail_pages`, `detail_description_selector` | `wait_for_selector`, `detail_wait_for_selector`, `base_url`, `wait_until`, `timeout_ms` |
+
+### Environment Variables & Settings (`.env` / `config/settings.yaml`)
+
+Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.env` → `config/settings.yaml` (template in [`config/settings.example.yaml`](config/settings.example.yaml)).
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `APPLYGATOR_AI_API_KEY` | *(unset)* | Optional API key for batched AI enrichment. If unset, AI enrichment is cleanly skipped and deterministic rules still run. |
+| `APPLYGATOR_AI_MODEL` | `gpt-4o-mini` | Chat-completions model name sent to the AI endpoint. |
+| `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of ambiguous jobs sent per AI batch request. |
+| `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` | `6` | Global scheduled polling interval in hours for all enabled companies. |
+| `APPLYGATOR_DATABASE_URL` | `sqlite+aiosqlite:///data/applygator.db` | SQLAlchemy async database URL (`sqlite+aiosqlite:////app/data/applygator.db` in Docker). |
+| `APPLYGATOR_COMPANIES_CONFIG_PATH` | `config/companies.yaml` | Path to the company definitions YAML file. |
+| `APPLYGATOR_SETTINGS_CONFIG_PATH` | `config/settings.yaml` | Optional non-secret YAML defaults file. |
+| `APPLYGATOR_BROWSER_CONCURRENCY` | `2` | Maximum concurrent Playwright pages allowed by `BrowserBackend`. |
+| `APPLYGATOR_ANOMALY_DROP_THRESHOLD` | `0.8` | Freeze job expiration if active count drops by more than this fraction in one run. |
+| `APPLYGATOR_ANOMALY_MIN_ACTIVE_JOBS` | `5` | Minimum prior active jobs required before anomaly drop detection activates. |
+| `APPLYGATOR_EXPIRATION_MISSED_RUNS` | `2` | Consecutive clean misses required before marking a job `expired`. |
+| `APPLYGATOR_FRONTEND_DIST_DIR` | `frontend/dist` | Directory containing the compiled React SPA served at `/`. |
+| `APPLYGATOR_PORT` | `8000` | Host port mapped in `docker/docker-compose.yml`. |
+
+> **AI provider compatibility:** `AIEnricher` speaks the OpenAI `/chat/completions` JSON contract (defaulting to `https://api.openai.com/v1` and accepting a custom `base_url` programmatically for OpenAI-compatible endpoints such as Gemini, OpenRouter, or local Ollama). When `APPLYGATOR_AI_API_KEY` is unset, enrichment completes using deterministic rules only; when an AI call fails transiently (e.g., 503), deterministic fields are still persisted and ambiguous jobs remain retryable on the next cycle.
+
+> **Polling cadence note (v1):** The built-in APScheduler job polls **all enabled companies together** on the single global `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` interval. The per-company `poll_interval_hours` field in `config/companies.yaml` is persisted in SQLite and reserved for planned per-company scheduling in a future release.
+
+---
+
+## Local Development Setup
+
+### Prerequisites
+
+- Python 3.11+ and [`uv`](https://docs.astral.sh/uv/)
+- Node.js 22+ and `npm`
+
+### Backend
+
+```bash
+# Install dependencies (add `--extra browser` if using custom_browser)
+uv sync
+
+# Optional: install Chromium when using `custom_browser`
+uv sync --extra browser
+uv run playwright install chromium
+
+# Start the single-worker server (http://localhost:8000)
+uv run applygator serve
+```
+
+For hot-reload during backend development, invoke Uvicorn directly with the app factory (always keep `--workers 1` so APScheduler and the single-flight lock remain process-local):
+
+```bash
+uv run uvicorn applygator.api.app:create_app --factory --host 127.0.0.1 --port 8000 --workers 1 --reload
+```
+
+### Frontend
+
+```bash
+cd frontend
+npm ci
+npm run build   # Builds static SPA into frontend/dist (served by FastAPI)
+npm run dev     # Starts Vite dev server with hot reload
+```
+
+> **Windows PowerShell note:** Use `npm.cmd` (e.g., `npm.cmd ci`, `npm.cmd run build`, `npm.cmd run typecheck`, `npm.cmd run generate-api`) if PowerShell execution policy blocks `npm.ps1`.
+>
+> Whenever backend Pydantic/FastAPI schemas change, regenerate the TypeScript client with `npm run generate-api` (never hand-edit `frontend/src/api/generated/`).
+
+---
+
+## CLI Reference
+
+All commands run via `uv run applygator ...` (or `applygator ...` inside the container):
+
+| Command | Description |
+| :--- | :--- |
+| `uv run applygator serve [--host 0.0.0.0] [--port 8000]` | Start the FastAPI server with a single Uvicorn worker (`workers=1`). |
+| `uv run applygator dev inspect <careers_url> [--company-id <slug>]` | Fetch a careers page, detect known ATS platforms, and save an offline snapshot under `backend/tests/fixtures/<company_id>/`. |
+| `uv run applygator dev dry-run <company_id>` | Run a configured company's fetcher live against its career page without writing to SQLite, validating schema invariants and printing sample jobs. |
+| `uv run applygator dev export-openapi <output_path>` | Export FastAPI's `/openapi.json` schema offline without starting the server. |
+
+---
+
+## Adding a New Company or Fetcher (4-Step Contributor Guide)
+
+1. **Inspect & snapshot the careers page:**
+   ```bash
+   uv run applygator dev inspect https://company.example.com/careers --company-id my_company
+   ```
+   This detects supported ATS platforms (`greenhouse`, `lever`, `ashby`, `ultipro`) and saves an HTML/JSON snapshot under `backend/tests/fixtures/my_company/`.
+
+2. **Configure or implement the fetcher:**
+   - **If a supported ATS is detected:** Add a new entry to `config/companies.yaml` (no Python code required).
+   - **If no ATS matches:** Either configure `fetcher_type: custom_browser` with CSS selectors, or add a stateless fetcher module under `backend/src/applygator/fetchers/ats/` or `backend/src/applygator/fetchers/custom/` decorated with `@register_fetcher("<fetcher_type>")` that returns `FetchOutcome(jobs=[...], stats=..., error=...)`.
+
+3. **Add offline fixture tests & run verification gates:**
+   Add an offline unit test in `backend/tests/fetchers/test_<company_id>.py` using the saved fixture (zero live network calls) and verify lint, types, and tests:
+   ```bash
+   uv run ruff check backend/
+   uv run mypy backend/src/
+   uv run pytest backend/tests/
+   ```
+
+4. **Run a live dry-run:**
+   ```bash
+   uv run applygator dev dry-run my_company
+   ```
+   Confirm it exits with code `0`, reports zero schema invariant violations, and prints sane sample jobs.
