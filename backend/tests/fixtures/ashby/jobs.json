@@ -1,0 +1,77 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "ashby-job-001",
+      "title": "Staff Infrastructure Engineer",
+      "department": "Engineering",
+      "team": "Cloud Infra",
+      "employmentType": "FullTime",
+      "location": "San Francisco, CA",
+      "secondaryLocations": [
+        {
+          "location": "New York, NY"
+        },
+        {
+          "location": "San Francisco, CA"
+        }
+      ],
+      "isRemote": false,
+      "workplaceType": "Hybrid",
+      "publishedAt": "2025-02-05T11:15:00-08:00",
+      "isListed": true,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-job-001",
+      "applyUrl": "https://jobs.ashbyhq.com/acme/ashby-job-001/application",
+      "descriptionHtml": "<div><script>alert('x')</script><p>Own multi-region Kubernetes &amp; observability.</p></div>",
+      "descriptionPlain": "Own multi-region Kubernetes & observability."
+    },
+    {
+      "id": "ashby-job-002",
+      "title": "Frontend Engineer (React)",
+      "department": null,
+      "team": "Web Experience",
+      "employmentType": "FullTime",
+      "location": "United States",
+      "secondaryLocations": [],
+      "isRemote": true,
+      "workplaceType": null,
+      "publishedAt": "2025-02-10T00:00:00Z",
+      "isListed": true,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-job-002",
+      "descriptionHtml": "",
+      "descriptionPlain": "Build fast TypeScript & React dashboards."
+    },
+    {
+      "id": null,
+      "title": "Research Scientist Intern",
+      "department": "Research",
+      "team": "Foundation Models",
+      "employmentType": "Intern",
+      "location": "Toronto, ON",
+      "secondaryLocations": [
+        {
+          "location": "Montreal, QC"
+        }
+      ],
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "publishedAt": null,
+      "isListed": true,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/research-scientist-intern",
+      "descriptionHtml": "&lt;p&gt;Explore novel training algorithms.&lt;/p&gt;"
+    },
+    {
+      "id": "ashby-job-unlisted",
+      "title": "Confidential Internal Role",
+      "department": "Executive",
+      "employmentType": "FullTime",
+      "location": "San Francisco, CA",
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "publishedAt": "2025-02-11T12:00:00Z",
+      "isListed": false,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-job-unlisted",
+      "descriptionHtml": "<p>Should not be returned.</p>"
+    }
+  ]
+}

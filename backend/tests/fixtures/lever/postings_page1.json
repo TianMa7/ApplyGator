@@ -1,0 +1,51 @@
+[
+  {
+    "id": "a1b2c3d4-0001-4000-8000-000000000001",
+    "text": "Machine Learning Engineer",
+    "hostedUrl": "https://jobs.lever.co/acme/a1b2c3d4-0001-4000-8000-000000000001",
+    "applyUrl": "https://jobs.lever.co/acme/a1b2c3d4-0001-4000-8000-000000000001/apply",
+    "createdAt": 1737381600000,
+    "workplaceType": "hybrid",
+    "categories": {
+      "commitment": "Full-time",
+      "department": "Applied AI",
+      "location": "New York, NY",
+      "allLocations": [
+        "New York, NY",
+        "San Francisco, CA",
+        "Seattle, WA"
+      ],
+      "team": "Ranking"
+    },
+    "description": "<div><p>Design &amp; deploy production ML ranking models.</p></div>",
+    "descriptionPlain": "Design & deploy production ML ranking models.",
+    "lists": [
+      {
+        "text": "What you will do",
+        "content": "<ul><li>Train neural retrieval models</li><li>Evaluate offline &amp; online metrics</li></ul>"
+      }
+    ],
+    "additional": "<p>Competitive equity &amp; benefits.</p>",
+    "additionalPlain": "Competitive equity & benefits."
+  },
+  {
+    "id": "a1b2c3d4-0002-4000-8000-000000000002",
+    "text": "Data Engineering Intern",
+    "hostedUrl": "https://jobs.lever.co/acme/a1b2c3d4-0002-4000-8000-000000000002",
+    "createdAt": 1738425600000,
+    "workplaceType": "remote",
+    "categories": {
+      "commitment": "Internship",
+      "department": null,
+      "team": "Data Platform",
+      "location": "Remote (US)",
+      "allLocations": [
+        "Remote (US)"
+      ]
+    },
+    "description": "",
+    "descriptionPlain": "Work on streaming ingestion pipelines.",
+    "lists": [],
+    "additional": ""
+  }
+]
