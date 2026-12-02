@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from applygator.core.config import CompanyConfig
 from applygator.core.schemas import (
     EnrichedFields,
     EnrichmentStatus,
@@ -243,3 +244,36 @@ async def test_get_retryable_enrichment_jobs_includes_pending_and_failed(repo_an
 
     retryable = await repo.get_retryable_enrichment_jobs()
     assert {j.external_job_id for j in retryable} == {"e1", "e2"}
+
+
+async def test_get_latest_fetch_run_times_returns_utc_aware_max_per_company(
+    repo_and_engine,
+) -> None:
+    repo, _ = repo_and_engine
+    await repo.upsert_companies(
+        [
+            CompanyConfig(
+                id="beta",
+                name="Beta Inc",
+                careers_url="https://beta.example.com/careers",
+                fetcher_type="lever",
+            )
+        ]
+    )
+
+    assert await repo.get_latest_fetch_run_times() == {}
+
+    t1 = datetime(2026, 6, 1, 10, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 6, 1, 12, 30, 0, tzinfo=UTC)
+    t3 = datetime(2026, 6, 1, 11, 15, 0, tzinfo=UTC)
+
+    await repo.sync_fetch_outcome("acme", FetchOutcome(jobs=[]), t1)
+    await repo.sync_fetch_outcome("acme", FetchOutcome(jobs=[]), t2)
+    await repo.sync_fetch_outcome("beta", FetchOutcome(jobs=[]), t3)
+
+    latest = await repo.get_latest_fetch_run_times()
+    assert set(latest.keys()) == {"acme", "beta"}
+    assert latest["acme"] == t2
+    assert latest["beta"] == t3
+    assert latest["acme"].tzinfo == UTC
+    assert latest["beta"].tzinfo == UTC

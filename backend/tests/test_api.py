@@ -204,3 +204,102 @@ async def test_lifespan_teardown_order_closes_browser_between_orchestrator_and_e
         "browser_backend.close",
         "engine.dispose",
     ]
+
+
+async def test_lifespan_attaches_scheduler_seeds_from_fetch_runs_and_preserves_teardown_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+
+    from applygator.core.storage import (
+        StorageRepository,
+        create_engine_and_sessionmaker,
+        init_db,
+    )
+    from applygator.runner import get_next_run_times
+
+    db_path = tmp_path / "scheduler_lifespan.db"
+    db_url = f"sqlite+aiosqlite:///{db_path}"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text(
+        """companies:
+  - id: acme
+    name: Acme Corp
+    careers_url: https://acme.example.com/careers
+    fetcher_type: greenhouse
+    enabled: true
+    poll_interval_hours: 6
+""",
+        encoding="utf-8",
+    )
+
+    # Pre-seed SQLite with a recent FetchRun 1 hour ago so next_run_time is ~5 hours in the future.
+    seed_engine, seed_sessionmaker = create_engine_and_sessionmaker(db_url)
+    await init_db(seed_engine)
+    seed_repo = StorageRepository(seed_sessionmaker)
+    await seed_repo.upsert_companies(
+        [
+            CompanyConfig(
+                id="acme",
+                name="Acme Corp",
+                careers_url="https://acme.example.com/careers",
+                fetcher_type="greenhouse",
+                enabled=True,
+                poll_interval_hours=6,
+            )
+        ]
+    )
+    last_started = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0)
+    await seed_repo.sync_fetch_outcome("acme", FetchOutcome(jobs=[]), last_started)
+    await seed_engine.dispose()
+
+    settings = AppSettings(
+        database_url=db_url,
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+    teardown_order: list[str] = []
+
+    async with app.router.lifespan_context(app):
+        assert app.state.scheduler is not None
+        next_runs = get_next_run_times(app.state.scheduler)
+        assert "acme" in next_runs
+        assert next_runs["acme"] is not None
+        expected_next = last_started + timedelta(hours=6)
+        assert abs((next_runs["acme"] - expected_next).total_seconds()) < 5
+
+        orig_scheduler_shutdown = app.state.scheduler.shutdown
+        orig_orchestrator_shutdown = app.state.orchestrator.shutdown
+        orig_browser_close = app.state.browser_backend.close
+        engine_cls = type(app.state.engine)
+        orig_engine_dispose = engine_cls.dispose
+
+        def _tracked_scheduler_shutdown(wait: bool = True) -> None:
+            teardown_order.append("scheduler.shutdown")
+            orig_scheduler_shutdown(wait=wait)
+
+        async def _tracked_orchestrator_shutdown() -> None:
+            teardown_order.append("orchestrator.shutdown")
+            await orig_orchestrator_shutdown()
+
+        async def _tracked_browser_close() -> None:
+            teardown_order.append("browser_backend.close")
+            await orig_browser_close()
+
+        async def _tracked_engine_dispose(self, close: bool = True) -> None:
+            teardown_order.append("engine.dispose")
+            await orig_engine_dispose(self, close=close)
+
+        app.state.scheduler.shutdown = _tracked_scheduler_shutdown
+        app.state.orchestrator.shutdown = _tracked_orchestrator_shutdown
+        app.state.browser_backend.close = _tracked_browser_close
+        monkeypatch.setattr(engine_cls, "dispose", _tracked_engine_dispose)
+
+    assert teardown_order == [
+        "scheduler.shutdown",
+        "orchestrator.shutdown",
+        "browser_backend.close",
+        "engine.dispose",
+    ]

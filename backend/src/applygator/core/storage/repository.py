@@ -372,3 +372,23 @@ class StorageRepository:
             stmt = stmt.limit(limit)
             rows = (await session.execute(stmt)).scalars().all()
             return [FetchRunRead.model_validate(row) for row in rows]
+
+    async def get_latest_fetch_run_times(self) -> dict[str, datetime]:
+        """Return the most recent FetchRun.started_at timestamp (UTC-aware) per company_id."""
+        async with self._sessionmaker() as session:
+            stmt = select(
+                FetchRun.company_id,
+                func.max(FetchRun.started_at),
+            ).group_by(FetchRun.company_id)
+            rows = (await session.execute(stmt)).all()
+            result: dict[str, datetime] = {}
+            for company_id, started_at in rows:
+                if started_at is None:
+                    continue
+                dt = (
+                    started_at.replace(tzinfo=UTC)
+                    if started_at.tzinfo is None
+                    else started_at.astimezone(UTC)
+                )
+                result[str(company_id)] = dt
+            return result

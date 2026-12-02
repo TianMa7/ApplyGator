@@ -55,12 +55,15 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             settings=app_settings,
             event_bus=event_bus,
             browser_backend=browser_backend,
+            companies_provider=lambda: load_companies_config(companies_path),
         )
 
+        last_run_times = await repo.get_latest_fetch_run_times()
         scheduler = create_scheduler(
             orchestrator=orchestrator,
             companies_provider=lambda: load_companies_config(companies_path),
             interval_hours=app_settings.default_poll_interval_hours,
+            last_run_times=last_run_times,
         )
         scheduler.start()
 
@@ -70,6 +73,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         app.state.browser_backend = browser_backend
         app.state.orchestrator = orchestrator
         app.state.event_bus = event_bus
+        app.state.scheduler = scheduler
 
         try:
             yield
