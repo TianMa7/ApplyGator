@@ -1,9 +1,14 @@
 # Copy to config/companies.yaml and customize for your target companies.
 # Never commit real personal config/companies.yaml files.
+#
+# Note: In v1, all enabled companies are polled together on the global
+# `default_poll_interval_hours` cadence (APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS).
+# `poll_interval_hours` is stored per company for planned per-company scheduling.
 
 companies:
+  # 1. Greenhouse Job Board API (boards.greenhouse.io / boards-api.greenhouse.io)
   - id: acme_greenhouse
-    name: Acme Corp
+    name: Acme Corp (Greenhouse)
     careers_url: https://boards.greenhouse.io/acme
     fetcher_type: greenhouse
     config:
@@ -11,10 +16,64 @@ companies:
     enabled: false
     poll_interval_hours: 6
 
-  - id: example_custom
-    name: Example Custom
-    careers_url: https://example.com/careers
-    fetcher_type: example_custom
-    config: {}
+  # 2. Lever Postings API (jobs.lever.co / jobs.eu.lever.co)
+  - id: acme_lever
+    name: Acme Labs (Lever)
+    careers_url: https://jobs.lever.co/acme
+    fetcher_type: lever
+    config:
+      site: acme
+      # region: eu        # Uncomment for EU-hosted Lever boards (api.eu.lever.co)
+      # page_size: 100
+      # max_pages: 50
+    enabled: false
+    poll_interval_hours: 6
+
+  # 3. Ashby Job Board Posting API (jobs.ashbyhq.com)
+  - id: acme_ashby
+    name: Acme AI (Ashby)
+    careers_url: https://jobs.ashbyhq.com/acme
+    fetcher_type: ashby
+    config:
+      job_board_name: acme
+    enabled: false
+    poll_interval_hours: 6
+
+  # 4. UKG Pro / UltiPro Recruiting JobBoard API (*.ultipro.com / *.ultipro.ca)
+  - id: acme_ultipro
+    name: Acme Systems (UltiPro)
+    careers_url: https://recruiting2.ultipro.com/ACME1001/JobBoard/12345678-1234-1234-1234-1234567890ab
+    fetcher_type: ultipro
+    config:
+      host: recruiting2.ultipro.com
+      tenant: ACME1001
+      board_id: 12345678-1234-1234-1234-1234567890ab
+      fetch_details: true
+      # page_size: 50
+      # max_pages: 50
+    enabled: false
+    poll_interval_hours: 6
+
+  # 5. JS-rendered custom career pages (requires Playwright / `:full` Docker image)
+  - id: northstar_browser
+    name: Northstar Robotics (Custom Browser)
+    careers_url: https://careers.northstar.example/careers
+    fetcher_type: custom_browser
+    config:
+      wait_for_selector: ".job-card"
+      item_selector: ".job-card"
+      title_selector: ".job-title"
+      link_selector: "a[href]"
+      location_selector: ".job-location"
+      department_selector: ".job-department"
+      employment_type_selector: ".job-employment-type"
+      work_type_selector: ".job-work-type"
+      description_selector: ".job-description"
+      posted_date_selector: "time[datetime]"
+      id_attribute: "data-job-id"
+      fetch_detail_pages: true
+      detail_description_selector: ".job-detail-description"
+      # wait_until: networkidle   # commit | domcontentloaded | load | networkidle
+      # timeout_ms: 30000
     enabled: false
     poll_interval_hours: 12
