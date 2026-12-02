@@ -3,14 +3,30 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-      target: slim # Switch to "full" for Playwright browser support
+      target: ${BUILD_TARGET:-slim} # Set BUILD_TARGET=full for Playwright browser support
+    image: applygator:${BUILD_TARGET:-slim}
     ports:
-      - "8000:8000"
+      - "${APPLYGATOR_PORT:-8000}:8000"
     volumes:
       - ../data:/app/data
       - ../config:/app/config:ro
     shm_size: "1gb"
+    env_file:
+      - path: ../.env
+        required: false
     environment:
       APPLYGATOR_DATABASE_URL: "sqlite+aiosqlite:////app/data/applygator.db"
-      # APPLYGATOR_AI_API_KEY: "${APPLYGATOR_AI_API_KEY:-}"
+      APPLYGATOR_FRONTEND_DIST_DIR: "/app/frontend/dist"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
