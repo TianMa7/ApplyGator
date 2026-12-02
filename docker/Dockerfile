@@ -53,8 +53,10 @@ USER root
 
 ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
 
-RUN uv sync --frozen --no-dev --no-editable --extra browser \
-    && playwright install --with-deps chromium \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 \
+    && uv sync --frozen --no-dev --no-editable --extra browser \
+    && DEBIAN_FRONTEND=noninteractive playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
     && chown -R appuser:appuser /app /ms-playwright
 
