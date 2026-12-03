@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from applygator.core.storage.migrations import migrate_sqlite_schema
 from applygator.core.storage.models import Base
 
 
@@ -42,6 +43,7 @@ def create_engine_and_sessionmaker(
 
 
 async def init_db(engine: AsyncEngine) -> None:
-    """Create all database tables if they do not exist."""
+    """Create all database tables if they do not exist and run idempotent migrations."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(migrate_sqlite_schema)

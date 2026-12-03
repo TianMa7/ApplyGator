@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 
@@ -134,11 +134,12 @@ class StorageRepository:
                 by_canonical_url: dict[str, Job] = {
                     job.canonical_url: job for job in existing_jobs
                 }
-                prior_active_count = sum(
-                    1
+                prior_active_ids: set[int] = {
+                    job.id
                     for job in existing_jobs
-                    if job.company_state == JobCompanyState.ACTIVE.value
-                )
+                    if job.is_active or job.company_state == JobCompanyState.ACTIVE.value
+                }
+                prior_active_count = len(prior_active_ids)
 
                 seen_ids: set[int] = set()
                 new_jobs_count = 0
@@ -164,8 +165,19 @@ class StorageRepository:
                             title=raw.title,
                             location=resolved_location,
                             posted_date=raw.posted_date,
+                            department=raw.department,
+                            team=raw.team,
+                            employment_type=raw.employment_type,
+                            workplace_type=raw.workplace_type,
+                            pay_min=raw.pay_min,
+                            pay_max=raw.pay_max,
+                            pay_currency=raw.pay_currency,
+                            pay_period=raw.pay_period,
+                            pay_raw=raw.pay_raw,
                             company_state=JobCompanyState.ACTIVE.value,
                             missed_runs=0,
+                            missed_sync_count=0,
+                            is_active=True,
                             enrichment_status=EnrichmentStatus.PENDING.value,
                         )
                         session.add(job)
@@ -186,19 +198,35 @@ class StorageRepository:
                             matched.location = resolved_location
                         if raw.posted_date is not None:
                             matched.posted_date = raw.posted_date
+                        if raw.department is not None:
+                            matched.department = raw.department
+                        if raw.team is not None:
+                            matched.team = raw.team
+                        if raw.employment_type is not None:
+                            matched.employment_type = raw.employment_type
+                        if raw.workplace_type is not None:
+                            matched.workplace_type = raw.workplace_type
+                        if raw.pay_min is not None:
+                            matched.pay_min = raw.pay_min
+                        if raw.pay_max is not None:
+                            matched.pay_max = raw.pay_max
+                        if raw.pay_currency is not None:
+                            matched.pay_currency = raw.pay_currency
+                        if raw.pay_period is not None:
+                            matched.pay_period = raw.pay_period
+                        if raw.pay_raw is not None:
+                            matched.pay_raw = raw.pay_raw
                         matched.company_state = JobCompanyState.ACTIVE.value
                         matched.missed_runs = 0
+                        matched.missed_sync_count = 0
+                        matched.is_active = True
                         if matched.description_hash != desc_hash:
                             matched.raw_description = raw.raw_description
                             matched.description_hash = desc_hash
                             matched.enrichment_status = EnrichmentStatus.PENDING.value
 
                 # Anomaly check before touching expiration state
-                matched_prior_active = sum(
-                    1
-                    for job in existing_jobs
-                    if job.company_state == JobCompanyState.ACTIVE.value and job.id in seen_ids
-                )
+                matched_prior_active = len(prior_active_ids & seen_ids)
                 is_anomaly = (
                     prior_active_count > anomaly_min_active_jobs
                     and (prior_active_count - matched_prior_active) / prior_active_count
@@ -207,12 +235,11 @@ class StorageRepository:
 
                 if not is_anomaly:
                     for job in existing_jobs:
-                        if (
-                            job.id not in seen_ids
-                            and job.company_state == JobCompanyState.ACTIVE.value
-                        ):
-                            job.missed_runs += 1
-                            if job.missed_runs >= expiration_missed_runs:
+                        if job.id not in seen_ids and job.id in prior_active_ids:
+                            job.missed_sync_count += 1
+                            job.missed_runs = job.missed_sync_count
+                            if job.missed_sync_count >= expiration_missed_runs:
+                                job.is_active = False
                                 job.company_state = JobCompanyState.EXPIRED.value
 
                 run_status = (
@@ -237,30 +264,62 @@ class StorageRepository:
                 await session.flush()
                 return FetchRunRead.model_validate(run)
 
-    async def list_jobs(self, filters: JobFilterParams) -> JobListResponse:
+    async def list_jobs(
+        self,
+        filters: JobFilterParams | None = None,
+        *,
+        is_active: bool | None = True,
+        is_internship: bool | None = None,
+        min_internship_probability: float | None = None,
+        terms: list[str] | None = None,
+        duration_months: list[int] | None = None,
+        disciplines: list[str] | None = None,
+        workplace_types: list[str] | None = None,
+        pay_min: float | None = None,
+        pay_period: str | None = None,
+        company_ids: list[str] | None = None,
+    ) -> JobListResponse:
         """Return paginated lightweight job summaries using server-side SQL filters."""
+        effective_filters = filters if filters is not None else JobFilterParams()
+        company_state_explicit = (
+            filters is not None and "company_state" in filters.model_fields_set
+        )
+
         async with self._sessionmaker() as session:
-            conditions = []
-            if filters.company_id is not None:
-                conditions.append(Job.company_id == filters.company_id)
-            if filters.role is not None:
-                conditions.append(Job.role.ilike(f"%{filters.role}%"))
-            if filters.position_type is not None:
-                conditions.append(Job.position_type == filters.position_type.value)
-            if filters.work_type is not None:
-                conditions.append(Job.work_type == filters.work_type.value)
-            if filters.location is not None:
-                conditions.append(Job.location.ilike(f"%{filters.location}%"))
-            if filters.duration is not None:
-                conditions.append(Job.duration.ilike(f"%{filters.duration}%"))
-            if filters.company_state is not None:
-                conditions.append(Job.company_state == filters.company_state.value)
-            if filters.status is not None:
-                conditions.append(Job.status == filters.status.value)
-            if filters.is_saved is not None:
-                conditions.append(Job.is_saved.is_(filters.is_saved))
-            if filters.search:
-                pattern = f"%{filters.search}%"
+            conditions: list[ColumnElement[bool]] = []
+            if effective_filters.company_id is not None:
+                conditions.append(Job.company_id == effective_filters.company_id)
+            if company_ids is not None:
+                conditions.append(Job.company_id.in_(company_ids))
+            if effective_filters.role is not None:
+                conditions.append(Job.role.ilike(f"%{effective_filters.role}%"))
+            if effective_filters.position_type is not None:
+                conditions.append(
+                    Job.position_type == effective_filters.position_type.value
+                )
+            if effective_filters.work_type is not None:
+                conditions.append(Job.work_type == effective_filters.work_type.value)
+            if effective_filters.location is not None:
+                conditions.append(Job.location.ilike(f"%{effective_filters.location}%"))
+            if effective_filters.duration is not None:
+                conditions.append(Job.duration.ilike(f"%{effective_filters.duration}%"))
+
+            if company_state_explicit:
+                if effective_filters.company_state is not None:
+                    conditions.append(
+                        Job.company_state == effective_filters.company_state.value
+                    )
+                if is_active is False:
+                    conditions.append(Job.is_active.is_(False))
+            elif is_active is not None:
+                conditions.append(Job.is_active.is_(is_active))
+
+            if effective_filters.status is not None:
+                conditions.append(Job.status == effective_filters.status.value)
+            if effective_filters.is_saved is not None:
+                conditions.append(Job.is_saved.is_(effective_filters.is_saved))
+            if effective_filters.search:
+                pattern = f"%{effective_filters.search}%"
                 conditions.append(
                     or_(
                         Job.title.ilike(pattern),
@@ -268,6 +327,55 @@ class StorageRepository:
                         Job.role.ilike(pattern),
                     )
                 )
+
+            if is_internship is not None:
+                conditions.append(Job.is_internship.is_(is_internship))
+            if min_internship_probability is not None:
+                conditions.append(
+                    Job.internship_probability >= min_internship_probability
+                )
+            if terms:
+                lowered_terms = [term.lower() for term in terms]
+                json_terms = func.json_each(Job.internship_terms_json).table_valued("value")
+                conditions.append(
+                    exists(
+                        select(literal(1))
+                        .select_from(json_terms)
+                        .where(func.lower(json_terms.c.value).in_(lowered_terms))
+                    )
+                )
+            if duration_months:
+                json_durations = func.json_each(Job.duration_months_json).table_valued(
+                    "value"
+                )
+                conditions.append(
+                    exists(
+                        select(literal(1))
+                        .select_from(json_durations)
+                        .where(json_durations.c.value.in_(duration_months))
+                    )
+                )
+            if disciplines:
+                lowered_disciplines = [disc.lower() for disc in disciplines]
+                json_disciplines = func.json_each(Job.disciplines_json).table_valued(
+                    "value"
+                )
+                conditions.append(
+                    exists(
+                        select(literal(1))
+                        .select_from(json_disciplines)
+                        .where(
+                            func.lower(json_disciplines.c.value).in_(lowered_disciplines)
+                        )
+                    )
+                )
+            if workplace_types:
+                lowered_workplace = [wt.lower() for wt in workplace_types]
+                conditions.append(func.lower(Job.workplace_type).in_(lowered_workplace))
+            if pay_min is not None:
+                conditions.append(or_(Job.pay_min >= pay_min, Job.pay_max >= pay_min))
+            if pay_period is not None:
+                conditions.append(func.lower(Job.pay_period) == pay_period.lower())
 
             count_stmt = select(func.count(Job.id)).where(*conditions)
             total = int((await session.execute(count_stmt)).scalar_one())
@@ -277,15 +385,15 @@ class StorageRepository:
                 .options(defer(Job.raw_description))
                 .where(*conditions)
                 .order_by(Job.first_seen_at.desc(), Job.id.desc())
-                .limit(filters.limit)
-                .offset(filters.offset)
+                .limit(effective_filters.limit)
+                .offset(effective_filters.offset)
             )
             rows = (await session.execute(stmt)).scalars().all()
             return JobListResponse(
                 items=[JobSummary.model_validate(row) for row in rows],
                 total=total,
-                limit=filters.limit,
-                offset=filters.offset,
+                limit=effective_filters.limit,
+                offset=effective_filters.offset,
             )
 
     async def get_job(self, job_id: int) -> JobDetail | None:
@@ -360,6 +468,57 @@ class StorageRepository:
                 if fields.location is not None and not job.location:
                     job.location = fields.location
                 job.enrichment_status = status.value
+
+    async def apply_decision_enrichment(
+        self,
+        job_id: int,
+        *,
+        is_internship: bool | None = None,
+        internship_probability: float | None = None,
+        internship_terms: list[str] | None = None,
+        duration_months: list[int] | None = None,
+        disciplines: list[str] | None = None,
+        decision_model_version: str | None = None,
+        workplace_type: str | None = None,
+        pay_min: float | None = None,
+        pay_max: float | None = None,
+        pay_currency: str | None = None,
+        pay_period: str | None = None,
+        pay_raw: str | None = None,
+        enrichment_status: EnrichmentStatus = EnrichmentStatus.DONE,
+    ) -> None:
+        """Persist v1.2.0 decision classification and non-clobbering metadata fallbacks."""
+        async with self._sessionmaker() as session:
+            async with session.begin():
+                job = await session.get(Job, job_id)
+                if job is None:
+                    return
+                if is_internship is not None:
+                    job.is_internship = is_internship
+                if internship_probability is not None:
+                    job.internship_probability = internship_probability
+                if internship_terms is not None:
+                    job.internship_terms_json = json.dumps(internship_terms)
+                if duration_months is not None:
+                    job.duration_months_json = json.dumps(duration_months)
+                if disciplines is not None:
+                    job.disciplines_json = json.dumps(disciplines)
+                if decision_model_version is not None:
+                    job.decision_model_version = decision_model_version
+                # Fallback extractions: only populate when structured ATS value is absent.
+                if workplace_type is not None and job.workplace_type is None:
+                    job.workplace_type = workplace_type
+                if pay_min is not None and job.pay_min is None:
+                    job.pay_min = pay_min
+                if pay_max is not None and job.pay_max is None:
+                    job.pay_max = pay_max
+                if pay_currency is not None and job.pay_currency is None:
+                    job.pay_currency = pay_currency
+                if pay_period is not None and job.pay_period is None:
+                    job.pay_period = pay_period
+                if pay_raw is not None and job.pay_raw is None:
+                    job.pay_raw = pay_raw
+                job.enrichment_status = enrichment_status.value
 
     async def list_fetch_runs(
         self, company_id: str | None = None, limit: int = 50

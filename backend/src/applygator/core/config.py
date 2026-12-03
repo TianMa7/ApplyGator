@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -14,6 +14,8 @@ from pydantic_settings import (
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
+
+CompanySizeTier = Literal["1-50", "51-200", "201-1000", "1000+"]
 
 
 class CompanyConfig(BaseModel):
@@ -26,6 +28,7 @@ class CompanyConfig(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
     poll_interval_hours: int = 6
+    size_tier: CompanySizeTier | None = None
 
 
 class _YamlSettingsSource(PydanticBaseSettingsSource):
@@ -83,6 +86,9 @@ class AppSettings(BaseSettings):
     ai_api_key: str | None = None
     ai_model: str = "gpt-4o-mini"
     ai_batch_size: int = 20
+    gemini_api_key: str | None = None
+    decision_model: str = "gemini-decision-1"
+    internship_probability_threshold: float = 0.25
     anomaly_drop_threshold: float = 0.8
     anomaly_min_active_jobs: int = 5
     expiration_missed_runs: int = 2

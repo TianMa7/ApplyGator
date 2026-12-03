@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from applygator.core.config import AppSettings
+from applygator.core.config import AppSettings, CompanyConfig, load_companies_config
+from pydantic import ValidationError
 
 
 def test_settings_loads_from_yaml_and_env_overrides(
@@ -29,3 +30,64 @@ ai_batch_size: 35
     assert settings.ai_batch_size == 35
     # Env var takes precedence over settings.yaml
     assert settings.ai_model == "gpt-4o"
+
+
+def test_decision_settings_defaults_and_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_yaml = tmp_path / "empty_settings.yaml"
+    empty_yaml.write_text("", encoding="utf-8")
+
+    defaults = AppSettings(settings_config_path=str(empty_yaml))
+    assert defaults.gemini_api_key is None
+    assert defaults.decision_model == "gemini-decision-1"
+    assert defaults.internship_probability_threshold == 0.25
+
+    monkeypatch.setenv("APPLYGATOR_GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("APPLYGATOR_DECISION_MODEL", "gemini-decision-2")
+    monkeypatch.setenv("APPLYGATOR_INTERNSHIP_PROBABILITY_THRESHOLD", "0.4")
+
+    overridden = AppSettings(settings_config_path=str(empty_yaml))
+    assert overridden.gemini_api_key == "test-gemini-key"
+    assert overridden.decision_model == "gemini-decision-2"
+    assert overridden.internship_probability_threshold == 0.4
+
+
+def test_company_config_size_tier_validation(tmp_path: Path) -> None:
+    for tier in ("1-50", "51-200", "201-1000", "1000+", None):
+        cfg = CompanyConfig(
+            id="acme",
+            name="Acme Corp",
+            careers_url="https://acme.example.com/careers",
+            fetcher_type="greenhouse",
+            size_tier=tier,
+        )
+        assert cfg.size_tier == tier
+
+    with pytest.raises(ValidationError):
+        CompanyConfig(
+            id="bad",
+            name="Bad Tier",
+            careers_url="https://bad.example.com/careers",
+            fetcher_type="greenhouse",
+            size_tier="500-999",  # type: ignore[arg-type]
+        )
+
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text(
+        """companies:
+  - id: startup
+    name: Startup Inc
+    careers_url: https://startup.example.com/careers
+    fetcher_type: ashby
+    size_tier: "1-50"
+  - id: bigco
+    name: BigCo
+    careers_url: https://bigco.example.com/careers
+    fetcher_type: greenhouse
+    size_tier: "1000+"
+""",
+        encoding="utf-8",
+    )
+    loaded = load_companies_config(companies_yaml)
+    assert [c.size_tier for c in loaded] == ["1-50", "1000+"]

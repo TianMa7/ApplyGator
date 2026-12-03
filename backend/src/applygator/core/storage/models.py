@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -49,6 +50,9 @@ class Job(Base):
         UniqueConstraint("company_id", "canonical_url", name="uq_jobs_company_canonical_url"),
         Index("ix_jobs_filter", "company_state", "status", "position_type", "work_type"),
         Index("ix_jobs_enrichment_status", "enrichment_status"),
+        Index("ix_jobs_is_internship", "is_internship"),
+        Index("ix_jobs_is_active", "is_active"),
+        Index("ix_jobs_v12_facets", "is_active", "is_internship", "workplace_type", "pay_min"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -79,9 +83,30 @@ class Job(Base):
     duration: Mapped[str | None] = mapped_column(String(128), nullable=True)
     posted_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Structured ATS / raw metadata fields (v1.2.0)
+    department: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    team: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    employment_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    workplace_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pay_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pay_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pay_currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    pay_period: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    pay_raw: Mapped[str | None] = mapped_column(String(256), nullable=True)
+
+    # Decision classification fields (v1.2.0)
+    is_internship: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    internship_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    internship_terms_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    duration_months_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    disciplines_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    decision_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     # Company lifecycle state
     company_state: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     missed_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    missed_sync_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     # User state
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="unseen")
