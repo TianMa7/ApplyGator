@@ -2,7 +2,7 @@
 
 All notable changes to ApplyGator are documented in this file.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-02
 
 ### Added
 - **Workday CXS ATS Adapter:** Added native `workday` fetcher (`*.myworkdayjobs.com`) supporting CXS pagination (`limit <= 20`), concurrent detail enrichment (`asyncio.Semaphore`), relative/ISO UTC `posted_date` normalization, multi-location deduplication, and HTML stripping.
