@@ -5,6 +5,7 @@ database_url: "sqlite+aiosqlite:///data/applygator.db"
 companies_config_path: "config/companies.yaml"
 default_poll_interval_hours: 6
 browser_concurrency: 2
+ai_base_url: "https://api.openai.com/v1"
 ai_model: "gpt-4o-mini"
 ai_batch_size: 20
 anomaly_drop_threshold: 0.8

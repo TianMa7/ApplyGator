@@ -23,7 +23,7 @@ ai_batch_size: 35
     )
 
     monkeypatch.setenv("APPLYGATOR_AI_MODEL", "gpt-4o")
-    settings = AppSettings(settings_config_path=str(settings_yaml))
+    settings = AppSettings(_env_file=None, settings_config_path=str(settings_yaml))  # type: ignore[call-arg]
 
     assert settings.default_poll_interval_hours == 12
     assert settings.browser_concurrency == 4
@@ -38,19 +38,28 @@ def test_decision_settings_defaults_and_overrides(
     empty_yaml = tmp_path / "empty_settings.yaml"
     empty_yaml.write_text("", encoding="utf-8")
 
-    defaults = AppSettings(settings_config_path=str(empty_yaml))
+    defaults = AppSettings(_env_file=None, settings_config_path=str(empty_yaml))  # type: ignore[call-arg]
     assert defaults.gemini_api_key is None
     assert defaults.decision_model == "gemini-decision-1"
     assert defaults.internship_probability_threshold == 0.25
+    assert defaults.ai_base_url == "https://api.openai.com/v1"
 
     monkeypatch.setenv("APPLYGATOR_GEMINI_API_KEY", "test-gemini-key")
     monkeypatch.setenv("APPLYGATOR_DECISION_MODEL", "gemini-decision-2")
     monkeypatch.setenv("APPLYGATOR_INTERNSHIP_PROBABILITY_THRESHOLD", "0.4")
+    monkeypatch.setenv(
+        "APPLYGATOR_AI_BASE_URL",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    )
 
-    overridden = AppSettings(settings_config_path=str(empty_yaml))
+    overridden = AppSettings(_env_file=None, settings_config_path=str(empty_yaml))  # type: ignore[call-arg]
     assert overridden.gemini_api_key == "test-gemini-key"
     assert overridden.decision_model == "gemini-decision-2"
     assert overridden.internship_probability_threshold == 0.4
+    assert (
+        overridden.ai_base_url
+        == "https://generativelanguage.googleapis.com/v1beta/openai"
+    )
 
 
 def test_company_config_size_tier_validation(tmp_path: Path) -> None:

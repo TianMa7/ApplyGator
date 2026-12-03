@@ -358,6 +358,7 @@ async def execute_re_enrich(
         effective_ai = ai_enricher or AIEnricher(
             api_key=app_settings.ai_api_key,
             model=app_settings.ai_model,
+            base_url=app_settings.ai_base_url,
         )
         effective_decision = decision_enricher or DecisionEnricher(
             api_key=app_settings.gemini_api_key,

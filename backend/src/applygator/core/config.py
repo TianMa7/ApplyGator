@@ -84,6 +84,7 @@ class AppSettings(BaseSettings):
     default_poll_interval_hours: int = 6
     browser_concurrency: int = 2
     ai_api_key: str | None = None
+    ai_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
     ai_batch_size: int = 20
     gemini_api_key: str | None = None

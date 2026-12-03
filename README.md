@@ -82,6 +82,7 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `APPLYGATOR_AI_API_KEY` | *(unset)* | Optional API key for batched AI enrichment. If unset, AI enrichment is cleanly skipped and deterministic rules still run. |
+| `APPLYGATOR_AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL for batched AI enrichment (e.g., `https://generativelanguage.googleapis.com/v1beta/openai`, OpenRouter, or local Ollama). |
 | `APPLYGATOR_AI_MODEL` | `gpt-4o-mini` | Chat-completions model name sent to the AI endpoint. |
 | `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of ambiguous jobs sent per AI batch request. |
 | `APPLYGATOR_GEMINI_API_KEY` | *(unset)* | Optional Google Gemini API key enabling Stage 2A `DecisionEnricher` (`gemini-decision-1`) when installed via `uv sync --extra decision`. |
