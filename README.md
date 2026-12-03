@@ -7,8 +7,8 @@ Self-hosted, single-user job board aggregator that monitors company career pages
 - **Single-worker self-hosted architecture:** Runs FastAPI, APScheduler 3.x (`AsyncIOScheduler`), and the compiled React dashboard in one container.
 - **Built-in ATS adapters + browser fallback:** Native public API fetchers for `greenhouse`, `lever`, `ashby`, `ultipro` (UKG Pro), and `workday` (CXS), plus a CSS-selector-driven `custom_browser` fetcher backed by Playwright for JS-rendered career pages.
 - **SQLite WAL persistence:** SQLAlchemy 2.1 (`aiosqlite`) with WAL mode, foreign keys enforced, deduplication by `(company_id, external_job_id)` / `(company_id, canonical_url)`, and safe expiration (2 consecutive clean misses + anomaly drop protection).
-- **Two-stage enrichment:** Deterministic regex/keyword extraction runs first on every new or updated posting, followed by optional batched OpenAI-compatible AI enrichment for remaining ambiguous fields.
-- **Live React dashboard:** Server-side SQL filtering and pagination over `/api/v1/jobs`, persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), per-company schedule visibility, single-flight manual refresh for all companies or a single company (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
+- **Hybrid 3-stage enrichment:** Deterministic regex/keyword extraction runs first (preserving structured ATS employment, workplace, department, and pay fields), followed by an optional calibrated `gemini-decision-1` `DecisionEnricher` (Stage 2A) and selective batched OpenAI-compatible generative AI enrichment (Stage 2B).
+- **Live React dashboard:** Server-side SQL multi-facet filtering (status, internship probability, 2027 terms, co-op durations, engineering disciplines, workplace mode, pay range, company size tier) and pagination over `/api/v1/jobs`, **Saved Filter Presets** (`localStorage`), persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), per-company schedule visibility, single-flight manual refresh for all companies or a single company (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
 
 ---
 
@@ -84,6 +84,9 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 | `APPLYGATOR_AI_API_KEY` | *(unset)* | Optional API key for batched AI enrichment. If unset, AI enrichment is cleanly skipped and deterministic rules still run. |
 | `APPLYGATOR_AI_MODEL` | `gpt-4o-mini` | Chat-completions model name sent to the AI endpoint. |
 | `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of ambiguous jobs sent per AI batch request. |
+| `APPLYGATOR_GEMINI_API_KEY` | *(unset)* | Optional Google Gemini API key enabling Stage 2A `DecisionEnricher` (`gemini-decision-1`) when installed via `uv sync --extra decision`. |
+| `APPLYGATOR_DECISION_MODEL` | `gemini-decision-1` | Calibrated Gemini Decisions API model name used by `DecisionEnricher`. |
+| `APPLYGATOR_INTERNSHIP_PROBABILITY_THRESHOLD` | `0.25` | Minimum calibrated probability required to classify a posting as an internship (ATS `employment_type="intern"` always overrides to `true`). |
 | `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` | `6` | Default polling interval in hours used when a company does not set its own `poll_interval_hours`. |
 | `APPLYGATOR_DATABASE_URL` | `sqlite+aiosqlite:///data/applygator.db` | SQLAlchemy async database URL (`sqlite+aiosqlite:////app/data/applygator.db` in Docker). |
 | `APPLYGATOR_COMPANIES_CONFIG_PATH` | `config/companies.yaml` | Path to the company definitions YAML file. |
@@ -117,6 +120,9 @@ uv sync
 # Optional: install Chromium when using `custom_browser`
 uv sync --extra browser
 uv run playwright install chromium
+
+# Optional: install Google GenAI SDK when using Stage 2A `DecisionEnricher` (`gemini-decision-1`)
+uv sync --extra decision
 
 # Start the single-worker server (http://localhost:8000)
 uv run applygator serve
@@ -152,6 +158,7 @@ All commands run via `uv run applygator ...` (or `applygator ...` inside the con
 | `uv run applygator serve [--host 0.0.0.0] [--port 8000]` | Start the FastAPI server with a single Uvicorn worker (`workers=1`). |
 | `uv run applygator dev inspect <careers_url> [--company-id <slug>]` | Fetch a careers page, detect known ATS platforms, and save an offline snapshot under `backend/tests/fixtures/<company_id>/`. |
 | `uv run applygator dev dry-run <company_id>` | Run a configured company's fetcher live against its career page without writing to SQLite, validating schema invariants and printing sample jobs. |
+| `uv run applygator dev re-enrich [--company-id <id>] [--limit <n>] [--only-missing-decision] [--force]` | Re-run hybrid enrichment and decision classification on existing SQLite jobs in place without re-fetching or duplicating rows. |
 | `uv run applygator dev export-openapi <output_path>` | Export FastAPI's `/openapi.json` schema offline without starting the server. |
 
 ---

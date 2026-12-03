@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -14,6 +15,17 @@ import uvicorn
 
 from applygator.core.config import AppSettings, load_companies_config
 from applygator.core.http import HttpClient
+from applygator.core.schemas import (
+    EnrichedFields,
+    EnrichmentStatus,
+    JobDetail,
+    JobFilterParams,
+)
+from applygator.core.storage import (
+    StorageRepository,
+    create_engine_and_sessionmaker,
+    init_db,
+)
 from applygator.devtools.dry_run import execute_dry_run, format_dry_run_report
 from applygator.devtools.inspector import (
     derive_company_id,
@@ -21,6 +33,7 @@ from applygator.devtools.inspector import (
     inspect_careers_url,
     save_snapshot,
 )
+from applygator.enricher import AIEnricher, DecisionEnricher, EnrichmentPipeline
 
 _WORKDAY_LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z]{2})?$")
 _WORKDAY_RESERVED_SEGMENTS = frozenset(
@@ -240,6 +253,177 @@ def dev_dry_run(
     typer.echo(format_dry_run_report(report))
     if not report.is_valid:
         raise typer.Exit(code=1)
+
+
+@dataclass(frozen=True)
+class ReEnrichSummary:
+    """Summary counts produced by `applygator dev re-enrich`."""
+
+    processed: int
+    enriched: int
+    escalated_to_generative: int
+    errors: int
+
+
+class _ScopedReEnrichRepository:
+    """Adapter serving a pre-selected queue of JobDetail records to EnrichmentPipeline."""
+
+    def __init__(self, repo: StorageRepository, targets: list[JobDetail]) -> None:
+        self._repo = repo
+        self._queue: list[JobDetail] = list(targets)
+        self.enriched_ids: set[int] = set()
+        self.error_ids: set[int] = set()
+
+    async def get_retryable_enrichment_jobs(self, limit: int = 50) -> list[JobDetail]:
+        batch = self._queue[:limit]
+        del self._queue[:limit]
+        return batch
+
+    async def apply_enrichment(
+        self, job_id: int, fields: EnrichedFields, status: EnrichmentStatus
+    ) -> None:
+        await self._repo.apply_enrichment(job_id, fields, status)
+        if status == EnrichmentStatus.FAILED:
+            self.error_ids.add(job_id)
+        else:
+            self.enriched_ids.add(job_id)
+
+    async def apply_decision_enrichment(
+        self,
+        job_id: int,
+        **kwargs: Any,
+    ) -> None:
+        await self._repo.apply_decision_enrichment(job_id, **kwargs)
+
+
+async def execute_re_enrich(
+    *,
+    settings: AppSettings | None = None,
+    company_id: str | None = None,
+    limit: int | None = None,
+    only_missing_decision: bool = True,
+    force: bool = False,
+    decision_enricher: DecisionEnricher | None = None,
+    ai_enricher: AIEnricher | None = None,
+) -> ReEnrichSummary:
+    """Backfill enrichment on existing SQLite jobs without re-fetching or duplicating rows."""
+    app_settings = settings or AppSettings()
+    engine, sessionmaker = create_engine_and_sessionmaker(app_settings.database_url)
+    try:
+        await init_db(engine)
+        repo = StorageRepository(sessionmaker)
+
+        target_ids: list[int] = []
+        offset = 0
+        page_size = 200
+        while True:
+            page = await repo.list_jobs(
+                JobFilterParams(company_id=company_id, limit=page_size, offset=offset),
+                is_active=None,
+            )
+            if not page.items:
+                break
+            for item in page.items:
+                if force:
+                    include = True
+                elif only_missing_decision:
+                    include = item.decision_model_version is None
+                else:
+                    include = (
+                        item.enrichment_status != EnrichmentStatus.DONE
+                        or item.decision_model_version is None
+                    )
+                if include:
+                    target_ids.append(item.id)
+                    if limit is not None and len(target_ids) >= limit:
+                        break
+            if (limit is not None and len(target_ids) >= limit) or len(page.items) < page_size:
+                break
+            offset += page_size
+
+        targets: list[JobDetail] = []
+        for jid in target_ids:
+            detail = await repo.get_job(jid)
+            if detail is not None:
+                targets.append(detail)
+
+        if not targets:
+            return ReEnrichSummary(
+                processed=0,
+                enriched=0,
+                escalated_to_generative=0,
+                errors=0,
+            )
+
+        effective_ai = ai_enricher or AIEnricher(
+            api_key=app_settings.ai_api_key,
+            model=app_settings.ai_model,
+        )
+        effective_decision = decision_enricher or DecisionEnricher(
+            api_key=app_settings.gemini_api_key,
+            model=app_settings.decision_model,
+            internship_threshold=app_settings.internship_probability_threshold,
+        )
+        scoped_repo = _ScopedReEnrichRepository(repo, targets)
+        pipeline = EnrichmentPipeline(
+            repository=scoped_repo,  # type: ignore[arg-type]
+            ai_enricher=effective_ai,
+            batch_size=app_settings.ai_batch_size,
+            decision_enricher=effective_decision,
+        )
+        processed = await pipeline.run()
+        escalated = sum(
+            1
+            for dec in pipeline.last_decisions.values()
+            if dec.should_escalate_to_generative
+        )
+        return ReEnrichSummary(
+            processed=processed,
+            enriched=len(scoped_repo.enriched_ids),
+            escalated_to_generative=escalated,
+            errors=len(scoped_repo.error_ids),
+        )
+    finally:
+        await engine.dispose()
+
+
+@dev_app.command("re-enrich")
+def dev_re_enrich(
+    company_id: Annotated[
+        str | None,
+        typer.Option("--company-id", help="Scope re-enrichment to one company ID."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", min=1, help="Maximum number of jobs to process."),
+    ] = None,
+    only_missing_decision: Annotated[
+        bool,
+        typer.Option(
+            "--only-missing-decision/--all-pending",
+            help="Target jobs where decision_model_version is NULL (default: True).",
+        ),
+    ] = True,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Re-run enrichment even on already-classified jobs."),
+    ] = False,
+) -> None:
+    """Re-run enrichment and decision classification on stored SQLite jobs in place."""
+    summary = asyncio.run(
+        execute_re_enrich(
+            company_id=company_id,
+            limit=limit,
+            only_missing_decision=only_missing_decision,
+            force=force,
+        )
+    )
+    typer.echo(
+        f"re-enrich summary: processed={summary.processed} "
+        f"enriched={summary.enriched} "
+        f"escalated_to_generative={summary.escalated_to_generative} "
+        f"errors={summary.errors}"
+    )
 
 
 @dev_app.command("export-openapi")

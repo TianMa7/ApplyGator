@@ -22,7 +22,10 @@ import { useRefreshStream } from "./hooks/useRefreshStream";
 import {
   JOB_STATUS_OPTIONS,
   formatDate,
+  formatDisciplineLabel,
   formatEnumLabel,
+  formatPayRange,
+  formatWorkplaceLabel,
 } from "./utils/formatters";
 
 type ActiveTab = "jobs" | "health";
@@ -54,6 +57,7 @@ export function App() {
   const debouncedRole = useDebouncedValue(filters.role.trim(), 250);
   const debouncedLocation = useDebouncedValue(filters.location.trim(), 250);
   const debouncedDuration = useDebouncedValue(filters.duration.trim(), 250);
+  const debouncedPayMin = useDebouncedValue(filters.payMin.trim(), 250);
 
   const handleRunFinished = useCallback(() => {
     setRefreshToken((prev) => prev + 1);
@@ -63,6 +67,17 @@ export function App() {
 
   const companyNameById = useMemo(
     () => new Map(companies.map((c) => [c.id, c.name])),
+    [companies],
+  );
+  const companySizeTierById = useMemo(
+    () =>
+      new Map(
+        companies
+          .filter((c): c is CompanyRead & { size_tier: NonNullable<CompanyRead["size_tier"]> } =>
+            Boolean(c.size_tier),
+          )
+          .map((c) => [c.id, c.size_tier]),
+      ),
     [companies],
   );
 
@@ -111,6 +126,10 @@ export function App() {
     try {
       const isSavedParam =
         filters.isSaved === "true" ? true : filters.isSaved === "false" ? false : undefined;
+      const parsedPayMin =
+        debouncedPayMin !== "" && !Number.isNaN(Number(debouncedPayMin))
+          ? Number(debouncedPayMin)
+          : undefined;
 
       const res = await listJobs({
         query: {
@@ -120,10 +139,27 @@ export function App() {
           work_type: filters.workType || undefined,
           location: debouncedLocation || undefined,
           duration: debouncedDuration || undefined,
-          company_state: filters.companyState,
           status: filters.status || undefined,
           is_saved: isSavedParam,
           search: debouncedSearch || undefined,
+          is_active:
+            filters.activeMode === "active"
+              ? true
+              : filters.activeMode === "expired"
+                ? false
+                : undefined,
+          include_expired: filters.activeMode === "all" ? true : undefined,
+          is_internship: filters.internshipsOnly ? true : undefined,
+          min_internship_probability: filters.internshipsOnly
+            ? filters.minInternshipProbability
+            : undefined,
+          terms: filters.terms.length > 0 ? filters.terms : undefined,
+          duration_months: filters.durationMonths.length > 0 ? filters.durationMonths : undefined,
+          disciplines: filters.disciplines.length > 0 ? filters.disciplines : undefined,
+          workplace_types: filters.workplaceTypes.length > 0 ? filters.workplaceTypes : undefined,
+          size_tiers: filters.sizeTiers.length > 0 ? filters.sizeTiers : undefined,
+          pay_min: parsedPayMin,
+          pay_period: filters.payPeriod || undefined,
           limit,
           offset,
         },
@@ -148,13 +184,22 @@ export function App() {
     filters.companyId,
     filters.positionType,
     filters.workType,
-    filters.companyState,
     filters.status,
     filters.isSaved,
+    filters.activeMode,
+    filters.internshipsOnly,
+    filters.minInternshipProbability,
+    filters.terms,
+    filters.durationMonths,
+    filters.disciplines,
+    filters.workplaceTypes,
+    filters.sizeTiers,
+    filters.payPeriod,
     debouncedSearch,
     debouncedRole,
     debouncedLocation,
     debouncedDuration,
+    debouncedPayMin,
     limit,
     offset,
   ]);
@@ -238,8 +283,14 @@ export function App() {
             />
           </div>
           <p className="job-meta">
-            {total} {filters.companyState} {total === 1 ? "job" : "jobs"} matching filters ·{" "}
-            {companies.length} {companies.length === 1 ? "company" : "companies"} configured
+            {total}{" "}
+            {filters.activeMode === "active"
+              ? "active"
+              : filters.activeMode === "expired"
+                ? "expired"
+                : "total"}{" "}
+            {total === 1 ? "job" : "jobs"} matching filters · {companies.length}{" "}
+            {companies.length === 1 ? "company" : "companies"} configured
           </p>
         </div>
 
@@ -317,77 +368,124 @@ export function App() {
             </div>
           ) : (
             <section className={`job-list ${jobsLoading ? "job-list--loading" : ""}`}>
-              {jobs.map((job) => (
-                <article key={job.id} className="job-card">
-                  <div className="job-card__main">
-                    <div className="job-card__title-row">
+              {jobs.map((job) => {
+                const workplaceLabel = formatWorkplaceLabel(job.workplace_type, job.work_type);
+                const payLabel = formatPayRange(job);
+                const sizeTier = companySizeTierById.get(job.company_id);
+                const isExpired = job.is_active === false || job.company_state === "expired";
+                const internPct =
+                  job.internship_probability != null
+                    ? `${Math.round(job.internship_probability * 100)}%`
+                    : null;
+
+                return (
+                  <article key={job.id} className="job-card">
+                    <div className="job-card__main">
+                      <div className="job-card__title-row">
+                        <button
+                          type="button"
+                          className="job-title-btn"
+                          onClick={() => setSelectedJobId(job.id)}
+                        >
+                          {job.title}
+                        </button>
+                        {job.status === "unseen" && <span className="badge">NEW</span>}
+                        {job.is_internship && (
+                          <span
+                            className="pill pill--intern"
+                            title={
+                              internPct
+                                ? `Internship probability: ${internPct}`
+                                : "Classified as internship"
+                            }
+                          >
+                            Intern{internPct ? ` (${internPct})` : ""}
+                          </span>
+                        )}
+                        {isExpired && <span className="pill pill--expired">Expired</span>}
+                        {job.enrichment_status === "pending" && (
+                          <span className="pill pill--enrichment-pending">Enriching</span>
+                        )}
+                      </div>
+
+                      <div className="job-meta job-meta--spaced">
+                        <strong>{companyNameById.get(job.company_id) ?? job.company_id}</strong>
+                        {sizeTier && <span className="pill pill--size-tier">{sizeTier}</span>}
+                        {job.role && <span> · {job.role}</span>}
+                        <span> · {job.location ?? "Location TBD"}</span>
+                        {workplaceLabel && <span> · {workplaceLabel}</span>}
+                        {!job.is_internship && job.position_type && (
+                          <span> · {formatEnumLabel(job.position_type, "Position TBD")}</span>
+                        )}
+                        {job.posted_date && <span> · Posted {formatDate(job.posted_date)}</span>}
+                      </div>
+
+                      {(payLabel ||
+                        (job.internship_terms && job.internship_terms.length > 0) ||
+                        (job.duration_months && job.duration_months.length > 0) ||
+                        (job.disciplines && job.disciplines.length > 0)) && (
+                        <div className="job-badges-row">
+                          {payLabel && <span className="pill pill--pay">{payLabel}</span>}
+                          {job.internship_terms?.map((term) => (
+                            <span key={term} className="pill pill--term">
+                              {term}
+                            </span>
+                          ))}
+                          {job.duration_months?.map((months) => (
+                            <span key={months} className="pill pill--duration">
+                              {months}m
+                            </span>
+                          ))}
+                          {job.disciplines?.map((disc) => (
+                            <span key={disc} className="pill pill--discipline">
+                              {formatDisciplineLabel(disc)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="job-card__actions">
                       <button
                         type="button"
-                        className="job-title-btn"
+                        className="btn-sm"
                         onClick={() => setSelectedJobId(job.id)}
                       >
-                        {job.title}
+                        Details
                       </button>
-                      {job.status === "unseen" && <span className="badge">NEW</span>}
-                      {job.company_state === "expired" && (
-                        <span className="pill pill--expired">Expired</span>
-                      )}
-                      {job.enrichment_status === "pending" && (
-                        <span className="pill pill--enrichment-pending">Enriching</span>
-                      )}
+                      <a
+                        href={job.canonical_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="button-link btn-sm"
+                        title="Open original posting"
+                      >
+                        Apply ↗
+                      </a>
+                      <button
+                        type="button"
+                        className={`btn-sm ${job.is_saved ? "btn-saved" : ""}`}
+                        onClick={() => void handleToggleSaved(job.id, !job.is_saved)}
+                      >
+                        {job.is_saved ? "★ Saved" : "☆ Save"}
+                      </button>
+                      <select
+                        aria-label={`Status for ${job.title}`}
+                        value={job.status}
+                        onChange={(e) =>
+                          void handleStatusChange(job.id, e.target.value as JobUserStatus)
+                        }
+                      >
+                        {JOB_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-
-                    <div className="job-meta job-meta--spaced">
-                      <strong>{companyNameById.get(job.company_id) ?? job.company_id}</strong>
-                      {job.role && <span> · {job.role}</span>}
-                      <span> · {job.location ?? "Location TBD"}</span>
-                      <span> · {formatEnumLabel(job.work_type, "Work type TBD")}</span>
-                      <span> · {formatEnumLabel(job.position_type, "Position TBD")}</span>
-                      {job.duration && <span> · {job.duration}</span>}
-                      {job.posted_date && <span> · Posted {formatDate(job.posted_date)}</span>}
-                    </div>
-                  </div>
-
-                  <div className="job-card__actions">
-                    <button
-                      type="button"
-                      className="btn-sm"
-                      onClick={() => setSelectedJobId(job.id)}
-                    >
-                      Details
-                    </button>
-                    <a
-                      href={job.canonical_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="button-link btn-sm"
-                      title="Open original posting"
-                    >
-                      Apply ↗
-                    </a>
-                    <button
-                      type="button"
-                      className={`btn-sm ${job.is_saved ? "btn-saved" : ""}`}
-                      onClick={() => void handleToggleSaved(job.id, !job.is_saved)}
-                    >
-                      {job.is_saved ? "★ Saved" : "☆ Save"}
-                    </button>
-                    <select
-                      aria-label={`Status for ${job.title}`}
-                      value={job.status}
-                      onChange={(e) =>
-                        void handleStatusChange(job.id, e.target.value as JobUserStatus)
-                      }
-                    >
-                      {JOB_STATUS_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </section>
           )}
 
@@ -416,6 +514,7 @@ export function App() {
       <JobDetailDrawer
         jobId={selectedJobId}
         companyNameById={companyNameById}
+        companySizeTierById={companySizeTierById}
         onClose={() => setSelectedJobId(null)}
         onStatusChange={handleStatusChange}
         onToggleSaved={handleToggleSaved}

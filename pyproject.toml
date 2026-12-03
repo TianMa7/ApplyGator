@@ -26,6 +26,9 @@ dependencies = [
 browser = [
     "playwright>=1.50",
 ]
+decision = [
+    "google-genai>=3.2.0",
+]
 
 [dependency-groups]
 dev = [
@@ -62,6 +65,7 @@ module = [
     "selectolax.*",
     "apscheduler.*",
     "playwright.*",
+    "google.genai.*",
 ]
 ignore_missing_imports = true
 

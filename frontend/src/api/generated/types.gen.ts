@@ -35,6 +35,10 @@ export type CompanyRead = {
      */
     poll_interval_hours: number;
     /**
+     * Size Tier
+     */
+    size_tier?: '1-50' | '51-200' | '201-1000' | '1000+' | null;
+    /**
      * Next Scheduled Run At
      */
     next_scheduled_run_at?: string | null;
@@ -178,6 +182,74 @@ export type JobDetail = {
     is_saved: boolean;
     enrichment_status: EnrichmentStatus;
     /**
+     * Department
+     */
+    department?: string | null;
+    /**
+     * Team
+     */
+    team?: string | null;
+    /**
+     * Employment Type
+     */
+    employment_type?: string | null;
+    /**
+     * Workplace Type
+     */
+    workplace_type?: string | null;
+    /**
+     * Pay Min
+     */
+    pay_min?: number | null;
+    /**
+     * Pay Max
+     */
+    pay_max?: number | null;
+    /**
+     * Pay Currency
+     */
+    pay_currency?: string | null;
+    /**
+     * Pay Period
+     */
+    pay_period?: string | null;
+    /**
+     * Pay Raw
+     */
+    pay_raw?: string | null;
+    /**
+     * Is Internship
+     */
+    is_internship?: boolean | null;
+    /**
+     * Internship Probability
+     */
+    internship_probability?: number | null;
+    /**
+     * Internship Terms
+     */
+    internship_terms?: Array<string>;
+    /**
+     * Duration Months
+     */
+    duration_months?: Array<number>;
+    /**
+     * Disciplines
+     */
+    disciplines?: Array<string>;
+    /**
+     * Decision Model Version
+     */
+    decision_model_version?: string | null;
+    /**
+     * Missed Sync Count
+     */
+    missed_sync_count?: number;
+    /**
+     * Is Active
+     */
+    is_active?: boolean;
+    /**
      * Raw Description
      */
     raw_description: string;
@@ -274,6 +346,74 @@ export type JobSummary = {
      */
     is_saved: boolean;
     enrichment_status: EnrichmentStatus;
+    /**
+     * Department
+     */
+    department?: string | null;
+    /**
+     * Team
+     */
+    team?: string | null;
+    /**
+     * Employment Type
+     */
+    employment_type?: string | null;
+    /**
+     * Workplace Type
+     */
+    workplace_type?: string | null;
+    /**
+     * Pay Min
+     */
+    pay_min?: number | null;
+    /**
+     * Pay Max
+     */
+    pay_max?: number | null;
+    /**
+     * Pay Currency
+     */
+    pay_currency?: string | null;
+    /**
+     * Pay Period
+     */
+    pay_period?: string | null;
+    /**
+     * Pay Raw
+     */
+    pay_raw?: string | null;
+    /**
+     * Is Internship
+     */
+    is_internship?: boolean | null;
+    /**
+     * Internship Probability
+     */
+    internship_probability?: number | null;
+    /**
+     * Internship Terms
+     */
+    internship_terms?: Array<string>;
+    /**
+     * Duration Months
+     */
+    duration_months?: Array<number>;
+    /**
+     * Disciplines
+     */
+    disciplines?: Array<string>;
+    /**
+     * Decision Model Version
+     */
+    decision_model_version?: string | null;
+    /**
+     * Missed Sync Count
+     */
+    missed_sync_count?: number;
+    /**
+     * Is Active
+     */
+    is_active?: boolean;
 };
 
 /**
@@ -476,6 +616,50 @@ export type ListJobsData = {
          * Search
          */
         search?: string | null;
+        /**
+         * Is Active
+         */
+        is_active?: boolean | null;
+        /**
+         * Include Expired
+         */
+        include_expired?: boolean;
+        /**
+         * Is Internship
+         */
+        is_internship?: boolean | null;
+        /**
+         * Min Internship Probability
+         */
+        min_internship_probability?: number | null;
+        /**
+         * Terms
+         */
+        terms?: Array<string> | null;
+        /**
+         * Duration Months
+         */
+        duration_months?: Array<number> | null;
+        /**
+         * Disciplines
+         */
+        disciplines?: Array<string> | null;
+        /**
+         * Workplace Types
+         */
+        workplace_types?: Array<string> | null;
+        /**
+         * Pay Min
+         */
+        pay_min?: number | null;
+        /**
+         * Pay Period
+         */
+        pay_period?: string | null;
+        /**
+         * Size Tiers
+         */
+        size_tiers?: Array<string> | null;
         /**
          * Limit
          */

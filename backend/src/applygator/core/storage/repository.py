@@ -44,6 +44,64 @@ def _resolve_location(raw: RawJob) -> str | None:
     return None
 
 
+def _decode_str_list(raw: str | None) -> list[str]:
+    """Safely decode a JSON string list column into list[str]."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, str)]
+
+
+def _decode_int_list(raw: str | None) -> list[int]:
+    """Safely decode a JSON integer list column into list[int]."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    result: list[int] = []
+    for item in parsed:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            result.append(item)
+        elif isinstance(item, str) and item.strip().isdigit():
+            result.append(int(item.strip()))
+    return result
+
+
+def _job_to_summary(row: Job) -> JobSummary:
+    """Serialize a Job ORM row into JobSummary with decoded v1.2.0 JSON lists."""
+    summary = JobSummary.model_validate(row)
+    return summary.model_copy(
+        update={
+            "internship_terms": _decode_str_list(row.internship_terms_json),
+            "duration_months": _decode_int_list(row.duration_months_json),
+            "disciplines": _decode_str_list(row.disciplines_json),
+        }
+    )
+
+
+def _job_to_detail(row: Job) -> JobDetail:
+    """Serialize a Job ORM row into JobDetail with decoded v1.2.0 JSON lists."""
+    detail = JobDetail.model_validate(row)
+    return detail.model_copy(
+        update={
+            "internship_terms": _decode_str_list(row.internship_terms_json),
+            "duration_months": _decode_int_list(row.duration_months_json),
+            "disciplines": _decode_str_list(row.disciplines_json),
+        }
+    )
+
+
 class StorageRepository:
     """Single database gateway for ApplyGator."""
 
@@ -390,7 +448,7 @@ class StorageRepository:
             )
             rows = (await session.execute(stmt)).scalars().all()
             return JobListResponse(
-                items=[JobSummary.model_validate(row) for row in rows],
+                items=[_job_to_summary(row) for row in rows],
                 total=total,
                 limit=effective_filters.limit,
                 offset=effective_filters.offset,
@@ -402,7 +460,7 @@ class StorageRepository:
             job = await session.get(Job, job_id)
             if job is None:
                 return None
-            return JobDetail.model_validate(job)
+            return _job_to_detail(job)
 
     async def update_job_user_state(
         self, job_id: int, patch: JobUserUpdate
@@ -418,7 +476,7 @@ class StorageRepository:
                 if patch.is_saved is not None:
                     job.is_saved = patch.is_saved
                 await session.flush()
-                return JobDetail.model_validate(job)
+                return _job_to_detail(job)
 
     async def get_pending_enrichment_jobs(self, limit: int = 50) -> list[JobDetail]:
         """Pull pending jobs for enrichment."""
@@ -430,7 +488,7 @@ class StorageRepository:
                 .limit(limit)
             )
             rows = (await session.execute(stmt)).scalars().all()
-            return [JobDetail.model_validate(row) for row in rows]
+            return [_job_to_detail(row) for row in rows]
 
     async def get_retryable_enrichment_jobs(self, limit: int = 50) -> list[JobDetail]:
         """Pull pending or previously failed jobs for enrichment/retry."""
@@ -446,7 +504,7 @@ class StorageRepository:
                 .limit(limit)
             )
             rows = (await session.execute(stmt)).scalars().all()
-            return [JobDetail.model_validate(row) for row in rows]
+            return [_job_to_detail(row) for row in rows]
 
     async def apply_enrichment(
         self, job_id: int, fields: EnrichedFields, status: EnrichmentStatus

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import APIRouter, Depends, Query
 
 from applygator.api.deps import get_repository, get_scheduler, get_settings
-from applygator.core.config import AppSettings
+from applygator.core.config import AppSettings, load_companies_config
 from applygator.core.schemas import CompanyRead as BaseCompanyRead
 from applygator.core.schemas import FetchRunRead
 from applygator.core.storage import StorageRepository
@@ -34,6 +35,8 @@ async def list_companies(
     """List configured companies with effective poll cadence and next scheduled run time."""
     companies = await repo.list_companies(enabled_only=enabled_only)
     next_runs = get_next_run_times(scheduler) if scheduler is not None else {}
+    configured = load_companies_config(Path(settings.companies_config_path))
+    size_tier_by_id = {cfg.id: cfg.size_tier for cfg in configured}
 
     result: list[CompanyRead] = []
     for company in companies:
@@ -51,6 +54,7 @@ async def list_companies(
                 fetcher_type=company.fetcher_type,
                 enabled=company.enabled,
                 poll_interval_hours=effective_interval,
+                size_tier=size_tier_by_id.get(company.id),
                 next_scheduled_run_at=next_run,
             )
         )

@@ -18,7 +18,7 @@ from applygator.core.storage import (
     create_engine_and_sessionmaker,
     init_db,
 )
-from applygator.enricher import AIEnricher, EnrichmentPipeline
+from applygator.enricher import AIEnricher, DecisionEnricher, EnrichmentPipeline
 from applygator.runner import EventBus, SyncOrchestrator, create_scheduler
 
 
@@ -40,10 +40,16 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             api_key=app_settings.ai_api_key,
             model=app_settings.ai_model,
         )
+        decision_enricher = DecisionEnricher(
+            api_key=app_settings.gemini_api_key,
+            model=app_settings.decision_model,
+            internship_threshold=app_settings.internship_probability_threshold,
+        )
         pipeline = EnrichmentPipeline(
             repository=repo,
             ai_enricher=ai_enricher,
             batch_size=app_settings.ai_batch_size,
+            decision_enricher=decision_enricher,
         )
         event_bus = EventBus()
         browser_backend = PlaywrightBrowserBackend(
@@ -70,6 +76,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         app.state.settings = app_settings
         app.state.engine = engine
         app.state.repository = repo
+        app.state.decision_enricher = decision_enricher
         app.state.browser_backend = browser_backend
         app.state.orchestrator = orchestrator
         app.state.event_bus = event_bus

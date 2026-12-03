@@ -65,6 +65,17 @@ def _merge_decision_fields(base: EnrichedFields, decision: DecisionResult) -> En
         work_type=work_type,
         duration=duration,
         location=base.location,
+        is_internship=decision.is_internship,
+        internship_probability=decision.internship_probability,
+        internship_terms=list(dict.fromkeys([*base.internship_terms, *decision.terms])),
+        duration_months=sorted(set(base.duration_months) | set(decision.duration_months)),
+        disciplines=list(decision.disciplines),
+        pay_min=base.pay_min,
+        pay_max=base.pay_max,
+        pay_currency=base.pay_currency,
+        pay_period=base.pay_period,
+        pay_raw=base.pay_raw,
+        decision_model_version=decision.decision_model_version,
     )
 
 
@@ -111,28 +122,19 @@ class EnrichmentPipeline:
             decision_enabled = self._decision is not None and self._decision.is_enabled
 
             for job in batch:
-                ats_employment_type: str | None = getattr(job, "employment_type", None)
-                ats_workplace_type: str | None = getattr(job, "workplace_type", None)
-                ats_department: str | None = getattr(job, "department", None)
-                ats_pay_min: float | None = getattr(job, "pay_min", None)
-                ats_pay_max: float | None = getattr(job, "pay_max", None)
-                ats_pay_currency: str | None = getattr(job, "pay_currency", None)
-                ats_pay_period: str | None = getattr(job, "pay_period", None)
-                ats_pay_raw: str | None = getattr(job, "pay_raw", None)
-
                 # Stage 1: Deterministic rules + ATS preservation
                 det = await asyncio.to_thread(
                     extract_deterministic_details,
                     job.title,
                     job.raw_description,
                     job.location,
-                    employment_type=ats_employment_type,
-                    workplace_type=ats_workplace_type,
-                    pay_min=ats_pay_min,
-                    pay_max=ats_pay_max,
-                    pay_currency=ats_pay_currency,
-                    pay_period=ats_pay_period,
-                    pay_raw=ats_pay_raw,
+                    employment_type=job.employment_type,
+                    workplace_type=job.workplace_type,
+                    pay_min=job.pay_min,
+                    pay_max=job.pay_max,
+                    pay_currency=job.pay_currency,
+                    pay_period=job.pay_period,
+                    pay_raw=job.pay_raw,
                 )
                 self._last_deterministic[job.id] = det
                 fields = det.to_enriched_fields()
@@ -144,9 +146,9 @@ class EnrichmentPipeline:
                         raw_description=job.raw_description,
                         company=job.company_id,
                         location=det.location,
-                        employment_type=ats_employment_type,
-                        workplace_type=ats_workplace_type,
-                        department=ats_department,
+                        employment_type=job.employment_type,
+                        workplace_type=job.workplace_type,
+                        department=job.department,
                         pay_min=det.pay_min,
                     )
                     if decision is not None:
@@ -184,7 +186,108 @@ class EnrichmentPipeline:
                     if ai_failed and job.id in needs_ai_ids
                     else EnrichmentStatus.DONE
                 )
-                await self._repo.apply_enrichment(job.id, partial[job.id], status)
+                job_fields = partial[job.id]
+                await self._repo.apply_enrichment(job.id, job_fields, status)
+
+                job_decision = self._last_decisions.get(job.id)
+                job_det = self._last_deterministic[job.id]
+                combined_terms = list(
+                    dict.fromkeys(
+                        [
+                            *job_det.terms,
+                            *(job_decision.terms if job_decision is not None else []),
+                            *job_fields.internship_terms,
+                        ]
+                    )
+                )
+                combined_durations = sorted(
+                    set(job_det.duration_months)
+                    | set(job_decision.duration_months if job_decision is not None else [])
+                    | set(job_fields.duration_months)
+                )
+                combined_disciplines = (
+                    list(job_decision.disciplines)
+                    if job_decision is not None
+                    else list(job_fields.disciplines)
+                )
+
+                fallback_workplace: str | None = None
+                if (
+                    job_decision is not None
+                    and job_decision.workplace_type not in (None, WorkType.UNKNOWN)
+                ):
+                    fallback_workplace = job_decision.workplace_type.value
+                elif job_fields.work_type not in (None, WorkType.UNKNOWN):
+                    fallback_workplace = job_fields.work_type.value
+
+                fallback_pay_min = (
+                    job_fields.pay_min if job_fields.pay_min is not None else job_det.pay_min
+                )
+                fallback_pay_max = (
+                    job_fields.pay_max if job_fields.pay_max is not None else job_det.pay_max
+                )
+                fallback_pay_currency = (
+                    job_fields.pay_currency
+                    if job_fields.pay_currency is not None
+                    else job_det.pay_currency
+                )
+                fallback_pay_period = (
+                    job_fields.pay_period
+                    if job_fields.pay_period is not None
+                    else job_det.pay_period
+                )
+                fallback_pay_raw = (
+                    job_fields.pay_raw if job_fields.pay_raw is not None else job_det.pay_raw
+                )
+
+                has_v12_payload = (
+                    job_decision is not None
+                    or bool(combined_terms)
+                    or bool(combined_durations)
+                    or bool(combined_disciplines)
+                    or fallback_workplace is not None
+                    or fallback_pay_min is not None
+                    or fallback_pay_max is not None
+                    or fallback_pay_currency is not None
+                    or fallback_pay_period is not None
+                    or fallback_pay_raw is not None
+                )
+                if has_v12_payload:
+                    await self._repo.apply_decision_enrichment(
+                        job.id,
+                        is_internship=(
+                            job_decision.is_internship
+                            if job_decision is not None
+                            else job_fields.is_internship
+                        ),
+                        internship_probability=(
+                            job_decision.internship_probability
+                            if job_decision is not None
+                            else job_fields.internship_probability
+                        ),
+                        internship_terms=combined_terms if combined_terms else (
+                            [] if job_decision is not None else None
+                        ),
+                        duration_months=combined_durations if combined_durations else (
+                            [] if job_decision is not None else None
+                        ),
+                        disciplines=combined_disciplines if combined_disciplines else (
+                            [] if job_decision is not None else None
+                        ),
+                        decision_model_version=(
+                            job_decision.decision_model_version
+                            if job_decision is not None
+                            else job_fields.decision_model_version
+                        ),
+                        workplace_type=fallback_workplace,
+                        pay_min=fallback_pay_min,
+                        pay_max=fallback_pay_max,
+                        pay_currency=fallback_pay_currency,
+                        pay_period=fallback_pay_period,
+                        pay_raw=fallback_pay_raw,
+                        enrichment_status=status,
+                    )
+
                 processed += 1
 
             if ai_failed or len(batch) < self._batch_size:

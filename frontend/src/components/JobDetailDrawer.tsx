@@ -4,13 +4,17 @@ import {
   JOB_STATUS_OPTIONS,
   formatDate,
   formatDateTime,
+  formatDisciplineLabel,
   formatEnumLabel,
+  formatPayRange,
+  formatWorkplaceLabel,
   sanitizeDescriptionToText,
 } from "../utils/formatters";
 
 interface JobDetailDrawerProps {
   jobId: number | null;
   companyNameById: ReadonlyMap<string, string>;
+  companySizeTierById?: ReadonlyMap<string, string>;
   onClose: () => void;
   onStatusChange: (jobId: number, status: JobUserStatus) => Promise<JobDetail | null>;
   onToggleSaved: (jobId: number, nextSaved: boolean) => Promise<JobDetail | null>;
@@ -19,6 +23,7 @@ interface JobDetailDrawerProps {
 export function JobDetailDrawer({
   jobId,
   companyNameById,
+  companySizeTierById,
   onClose,
   onStatusChange,
   onToggleSaved,
@@ -132,6 +137,9 @@ export function JobDetailDrawer({
               <>
                 <span className="drawer-company">
                   {companyNameById.get(job.company_id) ?? job.company_id}
+                  {companySizeTierById?.get(job.company_id) && (
+                    <> · {companySizeTierById.get(job.company_id)} employees</>
+                  )}
                 </span>
                 <h2>{job.title}</h2>
               </>
@@ -192,26 +200,78 @@ export function JobDetailDrawer({
                   <dd>{job.role ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt>Position Type</dt>
-                  <dd>{formatEnumLabel(job.position_type)}</dd>
+                  <dt>Internship</dt>
+                  <dd>
+                    {job.is_internship === true ? (
+                      <span
+                        className="pill pill--intern"
+                        title={
+                          job.internship_probability != null
+                            ? `Calibrated probability: ${Math.round(job.internship_probability * 100)}%`
+                            : undefined
+                        }
+                      >
+                        Intern
+                        {job.internship_probability != null
+                          ? ` (${Math.round(job.internship_probability * 100)}%)`
+                          : ""}
+                      </span>
+                    ) : job.is_internship === false ? (
+                      "No"
+                    ) : (
+                      formatEnumLabel(job.position_type)
+                    )}
+                  </dd>
                 </div>
                 <div>
-                  <dt>Work Type</dt>
-                  <dd>{formatEnumLabel(job.work_type)}</dd>
+                  <dt>Workplace</dt>
+                  <dd>{formatWorkplaceLabel(job.workplace_type, job.work_type) ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Pay Range</dt>
+                  <dd>{formatPayRange(job) ?? "—"}</dd>
                 </div>
                 <div>
                   <dt>Location</dt>
                   <dd>{job.location ?? "—"}</dd>
                 </div>
                 <div>
+                  <dt>Department</dt>
+                  <dd>{job.department ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Terms</dt>
+                  <dd>
+                    {job.internship_terms && job.internship_terms.length > 0
+                      ? job.internship_terms.join(", ")
+                      : "—"}
+                  </dd>
+                </div>
+                <div>
                   <dt>Duration</dt>
-                  <dd>{job.duration ?? "—"}</dd>
+                  <dd>
+                    {job.duration_months && job.duration_months.length > 0
+                      ? job.duration_months.map((m) => `${m}m`).join(", ")
+                      : (job.duration ?? "—")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Disciplines</dt>
+                  <dd>
+                    {job.disciplines && job.disciplines.length > 0
+                      ? job.disciplines.map(formatDisciplineLabel).join(", ")
+                      : "—"}
+                  </dd>
                 </div>
                 <div>
                   <dt>Listing State</dt>
                   <dd>
-                    <span className={`pill pill--${job.company_state}`}>
-                      {formatEnumLabel(job.company_state)}
+                    <span
+                      className={`pill pill--${
+                        job.is_active === false ? "expired" : job.company_state
+                      }`}
+                    >
+                      {job.is_active === false ? "Expired" : formatEnumLabel(job.company_state)}
                     </span>
                   </dd>
                 </div>

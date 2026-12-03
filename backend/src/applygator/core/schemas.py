@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -94,6 +95,17 @@ class EnrichedFields(BaseModel):
     work_type: WorkType | None = None
     duration: str | None = None
     location: str | None = None
+    is_internship: bool | None = None
+    internship_probability: float | None = None
+    internship_terms: list[str] = Field(default_factory=list)
+    duration_months: list[int] = Field(default_factory=list)
+    disciplines: list[str] = Field(default_factory=list)
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_currency: str | None = None
+    pay_period: str | None = None
+    pay_raw: str | None = None
+    decision_model_version: str | None = None
 
 
 class HealthResponse(BaseModel):
@@ -114,6 +126,7 @@ class CompanyRead(BaseModel):
     fetcher_type: str
     enabled: bool
     poll_interval_hours: int
+    size_tier: Literal["1-50", "51-200", "201-1000", "1000+"] | None = None
 
 
 class JobSummary(BaseModel):
@@ -138,6 +151,23 @@ class JobSummary(BaseModel):
     status: JobUserStatus
     is_saved: bool
     enrichment_status: EnrichmentStatus
+    department: str | None = None
+    team: str | None = None
+    employment_type: str | None = None
+    workplace_type: str | None = None
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_currency: str | None = None
+    pay_period: str | None = None
+    pay_raw: str | None = None
+    is_internship: bool | None = None
+    internship_probability: float | None = None
+    internship_terms: list[str] = Field(default_factory=list)
+    duration_months: list[int] = Field(default_factory=list)
+    disciplines: list[str] = Field(default_factory=list)
+    decision_model_version: str | None = None
+    missed_sync_count: int = 0
+    is_active: bool = True
 
 
 class JobDetail(JobSummary):
@@ -170,6 +200,16 @@ class JobFilterParams(BaseModel):
     status: JobUserStatus | None = None
     is_saved: bool | None = None
     search: str | None = None
+    is_active: bool | None = True
+    is_internship: bool | None = None
+    min_internship_probability: float | None = Field(default=None, ge=0.0, le=1.0)
+    terms: list[str] | None = None
+    duration_months: list[int] | None = None
+    disciplines: list[str] | None = None
+    workplace_types: list[str] | None = None
+    pay_min: float | None = None
+    pay_period: str | None = None
+    size_tiers: list[str] | None = None
     limit: int = Field(default=50, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
 

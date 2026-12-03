@@ -781,3 +781,180 @@ def test_cli_dev_inspect_workday_probes_limit_1_and_formats_yaml_snippet(
     assert "fetch_details: true" in result.output
     assert "max_jobs: 200" in result.output
     assert (tmp_path / "acme" / "snapshot.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# CLI dev re-enrich backfill tests
+# ---------------------------------------------------------------------------
+
+
+async def test_execute_re_enrich_respects_company_limit_missing_and_force(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from applygator.cli import execute_re_enrich
+    from applygator.core.config import AppSettings, CompanyConfig
+    from applygator.core.storage import (
+        StorageRepository,
+        create_engine_and_sessionmaker,
+        init_db,
+    )
+    from applygator.enricher import AIEnricher, DecisionEnricher
+
+    db_path = tmp_path / "re_enrich.db"
+    settings = AppSettings(database_url=f"sqlite+aiosqlite:///{db_path}")
+
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url)
+    await init_db(engine)
+    repo = StorageRepository(sessionmaker)
+    await repo.upsert_companies(
+        [
+            CompanyConfig(
+                id="alpha",
+                name="Alpha Robotics",
+                careers_url="https://alpha.example.com/careers",
+                fetcher_type="greenhouse",
+            ),
+            CompanyConfig(
+                id="beta",
+                name="Beta Systems",
+                careers_url="https://beta.example.com/careers",
+                fetcher_type="greenhouse",
+            ),
+        ]
+    )
+    now = datetime.now(UTC)
+    await repo.sync_fetch_outcome(
+        "alpha",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="a1",
+                    canonical_url="https://alpha.example.com/jobs/a1",
+                    title="Robotics Intern",
+                    raw_description="Winter 2027 4-month co-op",
+                ),
+                RawJob(
+                    external_job_id="a2",
+                    canonical_url="https://alpha.example.com/jobs/a2",
+                    title="Firmware Intern",
+                    raw_description="Summer 2027 8-month co-op",
+                ),
+            ]
+        ),
+        now,
+    )
+    await repo.sync_fetch_outcome(
+        "beta",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="b1",
+                    canonical_url="https://beta.example.com/jobs/b1",
+                    title="Mechanical Intern",
+                    raw_description="Fall 2027 4-month co-op",
+                )
+            ]
+        ),
+        now,
+    )
+    await engine.dispose()
+
+    class _FakeDecisions:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(
+            self, *, model: str, contents: str, questions: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            self.calls += 1
+            return {
+                "answers": [
+                    {"id": "is_internship", "probability": 0.91},
+                    {"id": "term_winter_2027", "probability": 0.80},
+                    {"id": "dur_4m", "probability": 0.85},
+                    {"id": "disc_robotics", "probability": 0.78},
+                    {"id": "workplace_type", "choice": "hybrid", "confidence": 0.85},
+                    {"id": "mentions_pay", "probability": 0.60},
+                    {"id": "mentions_specific_dates", "probability": 0.10},
+                ]
+            }
+
+    class _FakeGenAI:
+        def __init__(self) -> None:
+            self.decisions = _FakeDecisions()
+
+            class _Aio:
+                def __init__(self, decisions: _FakeDecisions) -> None:
+                    self.decisions = decisions
+
+            self.aio = _Aio(self.decisions)
+
+    fake_client = _FakeGenAI()
+    decision = DecisionEnricher(client=fake_client)
+    ai = AIEnricher(api_key=None)
+
+    # 1. --company-id alpha --limit 1 -> processes exactly 1 job in place
+    s1 = await execute_re_enrich(
+        settings=settings,
+        company_id="alpha",
+        limit=1,
+        only_missing_decision=True,
+        force=False,
+        decision_enricher=decision,
+        ai_enricher=ai,
+    )
+    assert s1.processed == 1
+    assert s1.enriched == 1
+    assert s1.escalated_to_generative == 1
+    assert s1.errors == 0
+    assert fake_client.decisions.calls == 1
+
+    # 2. --company-id alpha --only-missing-decision -> processes only the 1 remaining alpha job
+    s2 = await execute_re_enrich(
+        settings=settings,
+        company_id="alpha",
+        only_missing_decision=True,
+        force=False,
+        decision_enricher=decision,
+        ai_enricher=ai,
+    )
+    assert s2.processed == 1
+    assert s2.enriched == 1
+    assert fake_client.decisions.calls == 2
+
+    # 3. Running again with --only-missing-decision on alpha -> 0 jobs (all classified)
+    s3 = await execute_re_enrich(
+        settings=settings,
+        company_id="alpha",
+        only_missing_decision=True,
+        force=False,
+        decision_enricher=decision,
+        ai_enricher=ai,
+    )
+    assert s3.processed == 0
+
+    # 4. --company-id alpha --force -> re-runs both already-classified alpha jobs
+    s4 = await execute_re_enrich(
+        settings=settings,
+        company_id="alpha",
+        only_missing_decision=True,
+        force=True,
+        decision_enricher=decision,
+        ai_enricher=ai,
+    )
+    assert s4.processed == 2
+    assert s4.enriched == 2
+
+    # Verify zero duplicate rows and beta remained untouched (decision_model_version is None)
+    engine2, sessionmaker2 = create_engine_and_sessionmaker(settings.database_url)
+    try:
+        repo2 = StorageRepository(sessionmaker2)
+        all_jobs = await repo2.list_jobs(is_active=None)
+        assert all_jobs.total == 3
+        by_ext = {j.external_job_id: j for j in all_jobs.items}
+        assert by_ext["a1"].decision_model_version == "gemini-decision-1"
+        assert by_ext["a2"].decision_model_version == "gemini-decision-1"
+        assert by_ext["b1"].decision_model_version is None
+    finally:
+        await engine2.dispose()
+

@@ -814,3 +814,244 @@ button.primary:hover:not(:disabled),
     justify-content: flex-start;
   }
 }
+
+/* v1.2.0 Saved Filter Presets & Multi-Facet Controls */
+.presets-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding-bottom: 0.85rem;
+  margin-bottom: 0.85rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.presets-bar__label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.presets-bar__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 1;
+}
+
+.presets-bar__empty {
+  font-size: 0.82rem;
+  color: #94a3b8;
+}
+
+.preset-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #cbd5e1;
+  border-radius: 9999px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+
+.preset-chip__apply {
+  border: none;
+  background: transparent;
+  padding: 0.22rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #1e293b;
+}
+
+.preset-chip__delete {
+  border: none;
+  border-left: 1px solid #e2e8f0;
+  background: transparent;
+  padding: 0.22rem 0.45rem;
+  font-size: 0.85rem;
+  color: #64748b;
+  border-radius: 0;
+}
+
+.preset-chip__delete:hover {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.preset-save-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.preset-save-input {
+  width: 220px;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.82rem;
+}
+
+.facet-controls {
+  margin-top: 0.9rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.facet-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+  align-items: flex-end;
+}
+
+.chip-facets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem 1rem;
+}
+
+.facet-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.facet-group--wide {
+  grid-column: 1 / -1;
+}
+
+.facet-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.segmented-toggle {
+  display: inline-flex;
+  background: #e2e8f0;
+  padding: 0.18rem;
+  border-radius: 6px;
+  gap: 0.15rem;
+}
+
+.segmented-toggle__btn {
+  border: none;
+  background: transparent;
+  padding: 0.28rem 0.6rem;
+  font-size: 0.8rem;
+  color: #475569;
+  border-radius: 4px;
+}
+
+.segmented-toggle__btn--active {
+  background: #ffffff;
+  color: #0f172a;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.intern-filter-controls,
+.pay-filter-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.checkbox-inline,
+.prob-input-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.84rem;
+  color: #1e293b;
+}
+
+.prob-input-inline input {
+  width: 68px;
+  padding: 0.28rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+.pay-min-input {
+  width: 110px;
+  padding: 0.32rem 0.55rem;
+  font-size: 0.84rem;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.filter-chip {
+  padding: 0.24rem 0.6rem;
+  font-size: 0.78rem;
+  border-radius: 9999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.filter-chip--active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.filter-chip--active:hover:not(:disabled) {
+  background: #1e293b;
+}
+
+.job-badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.pill--intern {
+  background: #dbeafe;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+}
+
+.pill--pay {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+
+.pill--term {
+  background: #f3e8ff;
+  color: #6b21a8;
+  border: 1px solid #e9d5ff;
+}
+
+.pill--duration {
+  background: #ffedd5;
+  color: #9a3412;
+  border: 1px solid #fed7aa;
+}
+
+.pill--discipline {
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #bae6fd;
+}
+
+.pill--size-tier {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  margin-left: 0.35rem;
+}

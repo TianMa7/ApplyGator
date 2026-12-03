@@ -4,6 +4,9 @@
 # Each enabled company is scheduled independently on its own `poll_interval_hours`
 # cadence (falling back to APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS when omitted).
 # Next run times are seeded from SQLite FetchRun history across restarts.
+#
+# Optional `size_tier` values for company-size filtering:
+#   "1-50" | "51-200" | "201-1000" | "1000+"
 
 companies:
   # 1. Greenhouse Job Board API (boards.greenhouse.io / boards-api.greenhouse.io)
@@ -11,6 +14,7 @@ companies:
     name: Acme Corp (Greenhouse)
     careers_url: https://boards.greenhouse.io/acme
     fetcher_type: greenhouse
+    # size_tier: "201-1000"
     config:
       board_token: acme
     enabled: false
@@ -21,6 +25,7 @@ companies:
     name: Acme Labs (Lever)
     careers_url: https://jobs.lever.co/acme
     fetcher_type: lever
+    # size_tier: "51-200"
     config:
       site: acme
       # region: eu        # Uncomment for EU-hosted Lever boards (api.eu.lever.co)
@@ -34,6 +39,7 @@ companies:
     name: Acme AI (Ashby)
     careers_url: https://jobs.ashbyhq.com/acme
     fetcher_type: ashby
+    # size_tier: "1-50"
     config:
       job_board_name: acme
     enabled: false
@@ -44,6 +50,7 @@ companies:
     name: Acme Systems (UltiPro)
     careers_url: https://recruiting2.ultipro.com/ACME1001/JobBoard/12345678-1234-1234-1234-1234567890ab
     fetcher_type: ultipro
+    # size_tier: "1000+"
     config:
       host: recruiting2.ultipro.com
       tenant: ACME1001

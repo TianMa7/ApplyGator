@@ -873,3 +873,92 @@ async def test_hybrid_pipeline_graceful_fallback_on_decision_error(repo_and_engi
     assert updated.role == "Infra / SRE"
     assert updated.work_type == WorkType.REMOTE
 
+
+async def test_hybrid_pipeline_persists_decision_and_reads_parsed_lists(repo_and_engine) -> None:
+    repo, _ = repo_and_engine
+    await repo.sync_fetch_outcome(
+        "acme",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="dec-persist-1",
+                    canonical_url="https://acme.example.com/jobs/dec-persist-1",
+                    title="Autonomy Firmware Co-op",
+                    raw_description=(
+                        "Join our Winter 2027 4-month or 8-month robotics firmware placement. "
+                        "Compensation is $42-$48/hr CAD."
+                    ),
+                    location="Waterloo, ON",
+                    department="Autonomy",
+                    employment_type="intern",
+                    workplace_type="onsite",
+                )
+            ]
+        ),
+        datetime.now(UTC),
+    )
+    jobs = await repo.get_retryable_enrichment_jobs()
+    assert len(jobs) == 1
+    job_id = jobs[0].id
+
+    decision_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.92,
+            term_winter_2027=0.88,
+            term_fall_2027=0.61,
+            dur_4m=0.80,
+            dur_8m=0.75,
+            disc_robotics=0.85,
+            disc_firmware=0.91,
+            workplace_choice="remote",
+            workplace_conf=0.95,
+            mentions_pay=0.70,
+            mentions_specific_dates=0.10,
+        )
+    )
+    decision_enricher = DecisionEnricher(client=decision_client)
+    ai_enricher = AIEnricher(api_key=None)
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=ai_enricher,
+        batch_size=20,
+        decision_enricher=decision_enricher,
+    )
+
+    processed = await pipeline.run()
+    assert processed == 1
+
+    # Verify JobDetail exposes parsed Python lists and preserves ATS workplace_type
+    detail = await repo.get_job(job_id)
+    assert detail is not None
+    assert detail.enrichment_status == EnrichmentStatus.DONE
+    assert detail.is_internship is True
+    assert detail.internship_probability == pytest.approx(0.92)
+    assert detail.internship_terms == ["Winter 2027", "Fall 2027"]
+    assert detail.duration_months == [4, 8]
+    assert detail.disciplines == ["robotics", "firmware"]
+    assert detail.decision_model_version == "gemini-decision-1"
+    # ATS workplace_type="onsite" must NOT be clobbered by decision="remote"
+    assert detail.workplace_type == "onsite"
+    # Regex fallback pay extracted when ATS pay_min was absent
+    assert detail.pay_min == pytest.approx(42.0)
+    assert detail.pay_max == pytest.approx(48.0)
+    assert detail.pay_currency == "CAD"
+    assert detail.pay_period == "hour"
+
+    # Verify JobSummary from list_jobs() also returns parsed Python lists
+    listed = await repo.list_jobs(
+        is_internship=True,
+        terms=["Winter 2027"],
+        disciplines=["firmware"],
+    )
+    assert listed.total == 1
+    summary = listed.items[0]
+    assert summary.id == job_id
+    assert summary.internship_terms == ["Winter 2027", "Fall 2027"]
+    assert summary.duration_months == [4, 8]
+    assert summary.disciplines == ["robotics", "firmware"]
+    assert summary.workplace_type == "onsite"
+    assert summary.pay_min == pytest.approx(42.0)
+
+

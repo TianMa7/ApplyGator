@@ -35,6 +35,99 @@ export const COMPANY_STATE_OPTIONS: Array<{ value: JobCompanyState; label: strin
   { value: "expired", label: "Expired" },
 ];
 
+export const TERM_OPTIONS: readonly string[] = ["Winter 2027", "Summer 2027", "Fall 2027"];
+
+export const DURATION_MONTH_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 4, label: "4m" },
+  { value: 8, label: "8m" },
+  { value: 12, label: "12m" },
+  { value: 16, label: "16m" },
+];
+
+export const DISCIPLINE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "robotics", label: "Robotics" },
+  { value: "mechatronics", label: "Mechatronics" },
+  { value: "mechanical", label: "Mechanical" },
+  { value: "electrical", label: "Electrical" },
+  { value: "firmware", label: "Firmware" },
+  { value: "software", label: "Software" },
+];
+
+export const WORKPLACE_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "onsite", label: "On-site" },
+  { value: "hybrid", label: "Hybrid" },
+  { value: "remote", label: "Remote" },
+];
+
+export const SIZE_TIER_OPTIONS: readonly string[] = ["1-50", "51-200", "201-1000", "1000+"];
+
+export const PAY_PERIOD_OPTIONS: ReadonlyArray<{ value: "" | "hour" | "year"; label: string }> = [
+  { value: "", label: "Any period" },
+  { value: "hour", label: "Hourly (/hr)" },
+  { value: "year", label: "Yearly (/yr)" },
+];
+
+export function formatWorkplaceLabel(
+  workplaceType: string | null | undefined,
+  fallbackWorkType?: WorkType | null,
+): string | null {
+  const raw = (workplaceType ?? fallbackWorkType ?? "").toLowerCase();
+  if (!raw || raw === "unknown") {
+    return null;
+  }
+  if (raw === "onsite" || raw === "on-site") {
+    return "On-site";
+  }
+  if (raw === "hybrid") {
+    return "Hybrid";
+  }
+  if (raw === "remote") {
+    return "Remote";
+  }
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+export function formatDisciplineLabel(discipline: string): string {
+  const match = DISCIPLINE_OPTIONS.find((opt) => opt.value === discipline.toLowerCase());
+  if (match) {
+    return match.label;
+  }
+  return discipline.charAt(0).toUpperCase() + discipline.slice(1);
+}
+
+function formatMoneyAmount(amount: number, period: string | null | undefined): string {
+  if (period === "year" && amount >= 1000) {
+    const k = amount / 1000;
+    const rounded = Number.isInteger(k) ? String(k) : k.toFixed(1);
+    return `$${rounded}k`;
+  }
+  const formatted = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
+  return `$${formatted}`;
+}
+
+export function formatPayRange(job: {
+  pay_min?: number | null;
+  pay_max?: number | null;
+  pay_currency?: string | null;
+  pay_period?: string | null;
+  pay_raw?: string | null;
+}): string | null {
+  const { pay_min: min, pay_max: max, pay_currency: currency, pay_period: period, pay_raw: raw } = job;
+  if (min != null || max != null) {
+    const suffix = period === "hour" ? "/hr" : period === "year" ? "/yr" : "";
+    const curr = currency ? ` ${currency.toUpperCase()}` : "";
+    if (min != null && max != null && min !== max) {
+      return `${formatMoneyAmount(min, period)}–${formatMoneyAmount(max, period)}${suffix}${curr}`;
+    }
+    const single = min ?? max!;
+    return `${formatMoneyAmount(single, period)}${suffix}${curr}`;
+  }
+  if (raw && raw.trim()) {
+    return raw.trim();
+  }
+  return null;
+}
+
 export function formatEnumLabel(
   value:
     | PositionType

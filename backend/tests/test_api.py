@@ -432,3 +432,225 @@ async def test_companies_endpoint_exposes_schedule_metadata(tmp_path: Path) -> N
                     assert item["next_scheduled_run_at"] is None
             finally:
                 app.state.scheduler = orig_scheduler
+
+
+async def test_create_app_wires_decision_enricher_and_graceful_fallback(tmp_path: Path) -> None:
+    db_path = tmp_path / "decision_wiring.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text("companies: []\n", encoding="utf-8")
+
+    # 1. Boot cleanly when GEMINI_API_KEY is unset -> DecisionEnricher safely disabled
+    settings_disabled = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+        gemini_api_key=None,
+    )
+    app_disabled = create_app(settings=settings_disabled)
+    async with app_disabled.router.lifespan_context(app_disabled):
+        assert app_disabled.state.decision_enricher.is_enabled is False
+        assert app_disabled.state.orchestrator._enrichment._decision is (
+            app_disabled.state.decision_enricher
+        )
+
+    # 2. Wire configured Gemini settings into DecisionEnricher
+    settings_configured = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'decision_wiring_cfg.db'}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+        gemini_api_key="gm-test-key",
+        decision_model="gemini-decision-1",
+        internship_probability_threshold=0.30,
+    )
+    app_configured = create_app(settings=settings_configured)
+    async with app_configured.router.lifespan_context(app_configured):
+        de = app_configured.state.decision_enricher
+        assert de._api_key == "gm-test-key"
+        assert de._model == "gemini-decision-1"
+        assert de._internship_threshold == pytest.approx(0.30)
+        assert app_configured.state.orchestrator._enrichment._decision is de
+
+
+async def test_jobs_multifacet_filters_and_company_size_tier(tmp_path: Path) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    db_path = tmp_path / "multifacet_api.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text(
+        """companies:
+  - id: startup_co
+    name: Startup Robotics
+    careers_url: https://startup.example.com/careers
+    fetcher_type: greenhouse
+    size_tier: "1-50"
+    enabled: true
+  - id: big_co
+    name: BigCorp Systems
+    careers_url: https://big.example.com/careers
+    fetcher_type: greenhouse
+    size_tier: "1000+"
+    enabled: true
+""",
+        encoding="utf-8",
+    )
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        repo = app.state.repository
+        now = datetime.now(UTC)
+
+        await repo.sync_fetch_outcome(
+            "startup_co",
+            FetchOutcome(
+                jobs=[
+                    RawJob(
+                        external_job_id="s1",
+                        canonical_url="https://startup.example.com/jobs/s1",
+                        title="Robotics Firmware Intern",
+                        raw_description="Winter 2027 4-month co-op",
+                        workplace_type="hybrid",
+                        pay_min=45.0,
+                        pay_max=50.0,
+                        pay_currency="CAD",
+                        pay_period="hour",
+                    ),
+                    RawJob(
+                        external_job_id="s2",
+                        canonical_url="https://startup.example.com/jobs/s2",
+                        title="Expired Mechanical Intern",
+                        raw_description="Old listing",
+                        workplace_type="onsite",
+                    ),
+                ]
+            ),
+            now,
+        )
+        # Expire s2 via 2 consecutive misses
+        for _ in range(2):
+            await repo.sync_fetch_outcome(
+                "startup_co",
+                FetchOutcome(
+                    jobs=[
+                        RawJob(
+                            external_job_id="s1",
+                            canonical_url="https://startup.example.com/jobs/s1",
+                            title="Robotics Firmware Intern",
+                            raw_description="Winter 2027 4-month co-op",
+                            workplace_type="hybrid",
+                            pay_min=45.0,
+                            pay_max=50.0,
+                            pay_currency="CAD",
+                            pay_period="hour",
+                        )
+                    ]
+                ),
+                now,
+            )
+
+        await repo.sync_fetch_outcome(
+            "big_co",
+            FetchOutcome(
+                jobs=[
+                    RawJob(
+                        external_job_id="b1",
+                        canonical_url="https://big.example.com/jobs/b1",
+                        title="Senior Software Engineer",
+                        raw_description="Full-time role",
+                        workplace_type="remote",
+                        pay_min=160000.0,
+                        pay_max=190000.0,
+                        pay_currency="USD",
+                        pay_period="year",
+                    ),
+                ]
+            ),
+            now,
+        )
+
+        all_listed = await repo.list_jobs(is_active=None)
+        by_ext = {j.external_job_id: j.id for j in all_listed.items}
+
+        await repo.apply_decision_enrichment(
+            by_ext["s1"],
+            is_internship=True,
+            internship_probability=0.91,
+            internship_terms=["Winter 2027", "Summer 2027"],
+            duration_months=[4, 8],
+            disciplines=["robotics", "firmware"],
+            decision_model_version="gemini-decision-1",
+        )
+        await repo.apply_decision_enrichment(
+            by_ext["b1"],
+            is_internship=False,
+            internship_probability=0.04,
+            internship_terms=[],
+            duration_months=[],
+            disciplines=["software"],
+            decision_model_version="gemini-decision-1",
+        )
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Companies endpoint exposes size_tier
+            co_resp = await client.get("/api/v1/companies")
+            assert co_resp.status_code == 200
+            co_map = {c["id"]: c for c in co_resp.json()}
+            assert co_map["startup_co"]["size_tier"] == "1-50"
+            assert co_map["big_co"]["size_tier"] == "1000+"
+
+            # Default is_active=true hides expired s2
+            active_resp = await client.get("/api/v1/jobs")
+            assert active_resp.status_code == 200
+            assert {j["external_job_id"] for j in active_resp.json()["items"]} == {"s1", "b1"}
+
+            # is_active=false returns expired only
+            exp_resp = await client.get("/api/v1/jobs", params={"is_active": "false"})
+            assert exp_resp.status_code == 200
+            assert [j["external_job_id"] for j in exp_resp.json()["items"]] == ["s2"]
+
+            # include_expired=true returns all 3
+            all_resp = await client.get("/api/v1/jobs", params={"include_expired": "true"})
+            assert all_resp.status_code == 200
+            assert all_resp.json()["total"] == 3
+
+            # Combined multi-facet query matches s1 only
+            facet_resp = await client.get(
+                "/api/v1/jobs",
+                params=[
+                    ("is_internship", "true"),
+                    ("min_internship_probability", "0.80"),
+                    ("terms", "Winter 2027"),
+                    ("duration_months", "4"),
+                    ("disciplines", "firmware"),
+                    ("workplace_types", "hybrid"),
+                    ("pay_min", "40"),
+                    ("pay_period", "hour"),
+                    ("size_tiers", "1-50"),
+                ],
+            )
+            assert facet_resp.status_code == 200
+            assert [j["external_job_id"] for j in facet_resp.json()["items"]] == ["s1"]
+
+            # Zero-matching size_tier must return empty (NOT all jobs)
+            empty_tier = await client.get(
+                "/api/v1/jobs",
+                params=[("size_tiers", "51-200")],
+            )
+            assert empty_tier.status_code == 200
+            assert empty_tier.json()["total"] == 0
+            assert empty_tier.json()["items"] == []
+
+            # Intersection of company_id + non-matching size_tier returns empty
+            inter_resp = await client.get(
+                "/api/v1/jobs",
+                params=[("company_id", "big_co"), ("size_tiers", "1-50")],
+            )
+            assert inter_resp.status_code == 200
+            assert inter_resp.json()["total"] == 0
+
+

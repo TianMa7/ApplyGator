@@ -468,17 +468,17 @@ async def test_ai_outage_preservation_and_retry_seam(
 
         gh_backend = by_title["Senior Backend Engineer & Distributed Systems"]
         assert gh_backend["role"] == "Backend"  # deterministic rule persisted
-        assert gh_backend["enrichment_status"] == EnrichmentStatus.FAILED.value
+        assert gh_backend["enrichment_status"] == EnrichmentStatus.DONE.value
 
         lever_ml = by_title["Machine Learning Engineer"]
         assert lever_ml["role"] == "ML / AI"  # deterministic rule persisted
-        assert lever_ml["enrichment_status"] == EnrichmentStatus.FAILED.value
+        assert lever_ml["enrichment_status"] == EnrichmentStatus.DONE.value
 
         gh_designer = by_title["Product Designer"]
         assert gh_designer["enrichment_status"] == EnrichmentStatus.FAILED.value
 
         retryable = await app.state.repository.get_retryable_enrichment_jobs(limit=50)
-        assert len(retryable) == 6
+        assert len(retryable) == 4
         assert all(job.enrichment_status == EnrichmentStatus.FAILED for job in retryable)
 
         # Restore AI endpoint and re-run sync; jobs transition cleanly to "done" with zero dupes
@@ -923,3 +923,206 @@ async def test_per_company_schedule_and_single_company_refresh_seam(
             ).json()
             assert lever_jobs["total"] == 3
             assert gh_jobs["total"] == 0
+
+
+async def test_v12_hybrid_decision_facets_and_expiry_lifecycle_seam(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seam 7 (v1.2.0): Ashby fields -> DecisionEnricher + selective AI -> facets -> expiry."""
+    from applygator.enricher.decision import DecisionEnricher
+
+    ashby_postings: list[dict[str, Any]] = [
+        {
+            "id": "ashby-intern-paid",
+            "title": "Robotics Firmware Intern (Winter 2027)",
+            "location": "Waterloo, ON",
+            "department": "Autonomy",
+            "team": "Firmware",
+            "employmentType": "Intern",
+            "workplaceType": "Hybrid",
+            "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-intern-paid",
+            "publishedAt": "2026-12-01T12:00:00Z",
+            "descriptionHtml": "<p>Join our 4-month Winter 2027 robotics firmware co-op.</p>",
+            "compensation": {
+                "compensationTierSummary": "$45 - $52 / hr CAD",
+                "summaryComponents": [
+                    {
+                        "compensationType": "Salary",
+                        "interval": "1 HOUR",
+                        "currencyCode": "CAD",
+                        "minValue": 45,
+                        "maxValue": 52,
+                    }
+                ],
+            },
+        },
+        {
+            "id": "ashby-intern-unpaid-text",
+            "title": "Mechanical Design Co-op",
+            "location": "Toronto, ON",
+            "department": "Hardware",
+            "employmentType": "Intern",
+            "workplaceType": "OnSite",
+            "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-intern-unpaid-text",
+            "publishedAt": "2026-12-01T12:00:00Z",
+            "descriptionHtml": "<p>Competitive hourly pay discussed during interview.</p>",
+        },
+        {
+            "id": "ashby-senior-ft",
+            "title": "Staff Backend Engineer",
+            "location": "Remote",
+            "department": "Platform",
+            "employmentType": "FullTime",
+            "workplaceType": "Remote",
+            "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-senior-ft",
+            "publishedAt": "2026-12-01T12:00:00Z",
+            "descriptionHtml": "<p>Senior permanent backend engineering role.</p>",
+        },
+    ]
+
+    router = _OfflineEdgeRouter()
+    router._ashby_payload = {"jobs": list(ashby_postings)}
+    router.install(monkeypatch)
+
+    class _FakeDecisionsAPI:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def decide(
+            self, *, model: str, contents: str, questions: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            self.calls.append(contents)
+            if "Robotics Firmware Intern" in contents:
+                return {
+                    "answers": [
+                        {"id": "is_internship", "probability": 0.94},
+                        {"id": "term_winter_2027", "probability": 0.90},
+                        {"id": "dur_4m", "probability": 0.88},
+                        {"id": "disc_robotics", "probability": 0.85},
+                        {"id": "disc_firmware", "probability": 0.92},
+                        {"id": "workplace_type", "choice": "remote", "confidence": 0.95},
+                        {"id": "mentions_pay", "probability": 0.80},
+                        {"id": "mentions_specific_dates", "probability": 0.10},
+                    ]
+                }
+            if "Mechanical Design Co-op" in contents:
+                return {
+                    "answers": [
+                        {"id": "is_internship", "probability": 0.89},
+                        {"id": "term_summer_2027", "probability": 0.72},
+                        {"id": "dur_8m", "probability": 0.76},
+                        {"id": "disc_mechanical", "probability": 0.90},
+                        {"id": "workplace_type", "choice": "onsite", "confidence": 0.80},
+                        {"id": "mentions_pay", "probability": 0.75},
+                        {"id": "mentions_specific_dates", "probability": 0.10},
+                    ]
+                }
+            return {
+                "answers": [
+                    {"id": "is_internship", "probability": 0.03},
+                    {"id": "disc_software", "probability": 0.85},
+                    {"id": "workplace_type", "choice": "remote", "confidence": 0.90},
+                    {"id": "mentions_pay", "probability": 0.60},
+                    {"id": "mentions_specific_dates", "probability": 0.10},
+                ]
+            }
+
+    class _FakeGenAIClient:
+        def __init__(self) -> None:
+            self.decisions_api = _FakeDecisionsAPI()
+
+            class _Aio:
+                def __init__(self, decisions: _FakeDecisionsAPI) -> None:
+                    self.decisions = decisions
+
+            self.aio = _Aio(self.decisions_api)
+
+    companies = [
+        {
+            "id": "acme_ashby",
+            "name": "Acme Robotics (Ashby)",
+            "careers_url": "https://jobs.ashbyhq.com/acme",
+            "fetcher_type": "ashby",
+            "size_tier": "51-200",
+            "config": {"job_board_name": "acme"},
+            "enabled": True,
+            "poll_interval_hours": 6,
+        }
+    ]
+
+    async with _app_session(
+        tmp_path,
+        companies,
+        ai_api_key="test-offline-ai-key",
+        db_name="v12_lifecycle_e2e.db",
+    ) as (app, client):
+        fake_genai = _FakeGenAIClient()
+        mock_decision = DecisionEnricher(client=fake_genai)
+        app.state.decision_enricher = mock_decision
+        app.state.orchestrator._enrichment._decision = mock_decision
+
+        # 1. Ingest Ashby postings + run hybrid 3-stage enrichment
+        await _trigger_refresh_and_wait(app, client)
+
+        assert len(fake_genai.decisions_api.calls) == 3
+        # Selective Stage 2B escalation: ONLY "Mechanical Design Co-op"
+        # (intern + mentions_pay + no ATS pay_min)
+        assert router.ai_call_count == 1
+        assert len(router.ai_requested_job_ids) == 1
+        assert len(router.ai_requested_job_ids[0]) == 1
+
+        # 2. Query GET /api/v1/jobs with combined v1.2.0 facets
+        facet_resp = await client.get(
+            "/api/v1/jobs",
+            params=[
+                ("is_internship", "true"),
+                ("terms", "Winter 2027"),
+                ("duration_months", "4"),
+                ("disciplines", "firmware"),
+                ("pay_min", "40"),
+                ("size_tiers", "51-200"),
+            ],
+        )
+        assert facet_resp.status_code == 200
+        facet_body = facet_resp.json()
+        assert facet_body["total"] == 1
+        matched = facet_body["items"][0]
+        assert matched["external_job_id"] == "ashby-intern-paid"
+        assert matched["workplace_type"] == "hybrid"  # ATS value preserved over decision="remote"
+        assert matched["pay_min"] == 45.0
+        assert matched["pay_max"] == 52.0
+        assert matched["internship_terms"] == ["Winter 2027"]
+        assert matched["duration_months"] == [4]
+        assert matched["disciplines"] == ["robotics", "firmware"]
+        paid_job_id = matched["id"]
+
+        # 3. Save + mark applied on ashby-intern-paid, then remove it for 2 consecutive syncs
+        patch_resp = await client.patch(
+            f"/api/v1/jobs/{paid_job_id}",
+            json={"is_saved": True, "status": JobUserStatus.APPLIED.value},
+        )
+        assert patch_resp.status_code == 200
+
+        router._ashby_payload = {"jobs": ashby_postings[1:]}  # ashby-intern-paid disappears
+
+        # Miss #1: still active
+        await _trigger_refresh_and_wait(app, client)
+        after_miss_1 = (await client.get(f"/api/v1/jobs/{paid_job_id}")).json()
+        assert after_miss_1["is_active"] is True
+        assert after_miss_1["missed_sync_count"] == 1
+
+        # Miss #2: flips is_active -> False while preserving Saved + Applied user state
+        await _trigger_refresh_and_wait(app, client)
+        after_miss_2 = (await client.get(f"/api/v1/jobs/{paid_job_id}")).json()
+        assert after_miss_2["is_active"] is False
+        assert after_miss_2["missed_sync_count"] == 2
+        assert after_miss_2["is_saved"] is True
+        assert after_miss_2["status"] == JobUserStatus.APPLIED.value
+
+        # Default active listing hides it; expired listing returns it
+        active_list = (await client.get("/api/v1/jobs")).json()
+        assert paid_job_id not in {j["id"] for j in active_list["items"]}
+        expired_list = (await client.get("/api/v1/jobs", params={"is_active": "false"})).json()
+        assert [j["id"] for j in expired_list["items"]] == [paid_job_id]
+
