@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetHealthData, GetHealthResponses, GetJobData, GetJobErrors, GetJobResponses, ListCompaniesData, ListCompaniesErrors, ListCompaniesResponses, ListFetchRunsData, ListFetchRunsErrors, ListFetchRunsResponses, ListJobsData, ListJobsErrors, ListJobsResponses, StreamRefreshEventsData, StreamRefreshEventsResponses, TriggerRefreshData, TriggerRefreshResponses, UpdateJobData, UpdateJobErrors, UpdateJobResponses } from './types.gen';
+import type { GetHealthData, GetHealthResponses, GetJobData, GetJobErrors, GetJobResponses, ListCompaniesData, ListCompaniesErrors, ListCompaniesResponses, ListFetchRunsData, ListFetchRunsErrors, ListFetchRunsResponses, ListJobsData, ListJobsErrors, ListJobsResponses, StreamRefreshEventsData, StreamRefreshEventsResponses, TriggerRefreshData, TriggerRefreshErrors, TriggerRefreshResponses, UpdateJobData, UpdateJobErrors, UpdateJobResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -28,7 +28,7 @@ export const getHealth = <ThrowOnError extends boolean = false>(options?: Option
 /**
  * List Companies
  *
- * List configured companies.
+ * List configured companies with effective poll cadence and next scheduled run time.
  */
 export const listCompanies = <ThrowOnError extends boolean = false>(options?: Options<ListCompaniesData, ThrowOnError>): RequestResult<ListCompaniesResponses, ListCompaniesErrors, ThrowOnError> => (options?.client ?? client).get<ListCompaniesResponses, ListCompaniesErrors, ThrowOnError>({ url: '/api/v1/companies', ...options });
 
@@ -72,7 +72,7 @@ export const updateJob = <ThrowOnError extends boolean = false>(options: Options
  *
  * Trigger an asynchronous fetch + enrich cycle; returns 409 if already running.
  */
-export const triggerRefresh = <ThrowOnError extends boolean = false>(options?: Options<TriggerRefreshData, ThrowOnError>): RequestResult<TriggerRefreshResponses, unknown, ThrowOnError> => (options?.client ?? client).post<TriggerRefreshResponses, unknown, ThrowOnError>({ url: '/api/v1/refresh', ...options });
+export const triggerRefresh = <ThrowOnError extends boolean = false>(options?: Options<TriggerRefreshData, ThrowOnError>): RequestResult<TriggerRefreshResponses, TriggerRefreshErrors, ThrowOnError> => (options?.client ?? client).post<TriggerRefreshResponses, TriggerRefreshErrors, ThrowOnError>({ url: '/api/v1/refresh', ...options });
 
 /**
  * Stream Refresh Events

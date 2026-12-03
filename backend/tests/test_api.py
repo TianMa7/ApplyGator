@@ -303,3 +303,132 @@ async def test_lifespan_attaches_scheduler_seeds_from_fetch_runs_and_preserves_t
         "browser_backend.close",
         "engine.dispose",
     ]
+
+
+async def test_single_company_refresh_valid_unknown_and_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    db_path = tmp_path / "single_refresh.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text(
+        """companies:
+  - id: acme
+    name: Acme Corp
+    careers_url: https://acme.example.com/careers
+    fetcher_type: greenhouse
+    enabled: true
+    poll_interval_hours: 4
+  - id: globex
+    name: Globex Corp
+    careers_url: https://globex.example.com/careers
+    fetcher_type: greenhouse
+    enabled: true
+    poll_interval_hours: 12
+""",
+        encoding="utf-8",
+    )
+
+    gate = asyncio.Event()
+    fetched_ids: list[str] = []
+
+    class _TrackingFetcher(BaseFetcher):
+        def __init__(self) -> None:
+            pass
+
+        async def fetch(self, company: CompanyConfig) -> FetchOutcome:
+            fetched_ids.append(company.id)
+            await gate.wait()
+            return FetchOutcome(jobs=[])
+
+    monkeypatch.setitem(_FETCHER_REGISTRY, "greenhouse", _TrackingFetcher)
+
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Unknown company_id returns 404
+            unknown_resp = await client.post("/api/v1/refresh", params={"company_id": "nope"})
+            assert unknown_resp.status_code == 404
+
+            # Concurrent single-company requests return 202 and 409
+            resp1, resp2 = await asyncio.gather(
+                client.post("/api/v1/refresh", params={"company_id": "acme"}),
+                client.post("/api/v1/refresh", params={"company_id": "globex"}),
+            )
+            assert {resp1.status_code, resp2.status_code} == {202, 409}
+
+            gate.set()
+            bg_task = app.state.orchestrator.background_task
+            if bg_task is not None:
+                await bg_task
+
+            # Only one company ran (whichever won the single-flight lock)
+            assert len(fetched_ids) == 1
+
+
+async def test_companies_endpoint_exposes_schedule_metadata(tmp_path: Path) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    db_path = tmp_path / "companies_schedule.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text(
+        """companies:
+  - id: acme_enabled
+    name: Acme Enabled
+    careers_url: https://acme.example.com/careers
+    fetcher_type: greenhouse
+    enabled: true
+    poll_interval_hours: 12
+  - id: acme_disabled
+    name: Acme Disabled
+    careers_url: https://disabled.example.com/careers
+    fetcher_type: greenhouse
+    enabled: false
+    poll_interval_hours: 8
+""",
+        encoding="utf-8",
+    )
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+        default_poll_interval_hours=6,
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/v1/companies")
+            assert resp.status_code == 200
+            by_id = {c["id"]: c for c in resp.json()}
+
+            enabled_co = by_id["acme_enabled"]
+            assert enabled_co["poll_interval_hours"] == 12
+            assert enabled_co["next_scheduled_run_at"] is not None
+            parsed_next = datetime.fromisoformat(enabled_co["next_scheduled_run_at"])
+            assert parsed_next.tzinfo is not None
+
+            disabled_co = by_id["acme_disabled"]
+            assert disabled_co["poll_interval_hours"] == 8
+            assert disabled_co["next_scheduled_run_at"] is None
+
+            # Graceful fallback when scheduler is unavailable
+            orig_scheduler = app.state.scheduler
+            app.state.scheduler = None
+            try:
+                no_sched_resp = await client.get("/api/v1/companies")
+                assert no_sched_resp.status_code == 200
+                for item in no_sched_resp.json():
+                    assert item["next_scheduled_run_at"] is None
+            finally:
+                app.state.scheduler = orig_scheduler

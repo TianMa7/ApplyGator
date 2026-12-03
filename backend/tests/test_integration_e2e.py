@@ -7,7 +7,7 @@ import json
 import warnings
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +15,19 @@ import pytest
 import yaml
 from applygator.api.app import create_app
 from applygator.core.browser import PlaywrightBrowserBackend
-from applygator.core.config import AppSettings
+from applygator.core.config import AppSettings, CompanyConfig
 from applygator.core.http import HttpClient
-from applygator.core.schemas import EnrichmentStatus, FetchRunStatus, JobUserStatus
+from applygator.core.schemas import (
+    EnrichmentStatus,
+    FetchOutcome,
+    FetchRunStatus,
+    JobUserStatus,
+)
+from applygator.core.storage import (
+    StorageRepository,
+    create_engine_and_sessionmaker,
+    init_db,
+)
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -38,7 +48,11 @@ def _read_text_fixture(rel_path: str) -> str:
     return (FIXTURES_DIR / rel_path).read_text(encoding="utf-8")
 
 
-def _five_provider_companies(*, include_failing: bool = False) -> list[dict[str, Any]]:
+def _five_provider_companies(
+    *,
+    include_failing: bool = False,
+    include_workday: bool = False,
+) -> list[dict[str, Any]]:
     companies: list[dict[str, Any]] = [
         {
             "id": "acme_greenhouse",
@@ -96,6 +110,24 @@ def _five_provider_companies(*, include_failing: bool = False) -> list[dict[str,
             "poll_interval_hours": 6,
         },
     ]
+    if include_workday:
+        companies.append(
+            {
+                "id": "acme_workday",
+                "name": "Acme Workday",
+                "careers_url": "https://acme.wd5.myworkdayjobs.com/External",
+                "fetcher_type": "workday",
+                "config": {
+                    "host": "acme.wd5.myworkdayjobs.com",
+                    "tenant": "acme",
+                    "site": "External",
+                    "fetch_details": True,
+                    "max_jobs": 200,
+                },
+                "enabled": True,
+                "poll_interval_hours": 6,
+            }
+        )
     if include_failing:
         companies.append(
             {
@@ -138,6 +170,9 @@ class _OfflineEdgeRouter:
         self._ultipro_p1 = _read_json_fixture("ultipro/search_page1.json")
         self._ultipro_p2 = _read_json_fixture("ultipro/search_page2.json")
         self._ultipro_detail_1 = _read_text_fixture("ultipro/detail_opp1.html")
+        self._workday_p1 = _read_json_fixture("workday_list_page1.json")
+        self._workday_p2 = _read_json_fixture("workday_list_page2.json")
+        self._workday_detail_1 = _read_json_fixture("workday_detail.json")
         self._browser_listing = _read_text_fixture("custom_browser/careers.html")
         self._browser_detail_101 = _read_text_fixture("custom_browser/detail_eng_101.html")
 
@@ -197,6 +232,13 @@ class _OfflineEdgeRouter:
                 return router._lever_p2
             if url == "https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true":
                 return router._ashby_payload
+            if url == (
+                "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External"
+                "/job/Toronto/Senior-Software-Engineer_JR1001"
+            ):
+                return router._workday_detail_1
+            if url.startswith("https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/job/"):
+                return {}
             raise AssertionError(f"Unexpected offline GET JSON URL: {url}")
 
         async def _fake_post_json(
@@ -208,6 +250,14 @@ class _OfflineEdgeRouter:
             if router.gate is not None:
                 await router.gate.wait()
             body = json_body if json_body is not None else kwargs.get("json")
+            if url == "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/jobs":
+                assert isinstance(body, dict)
+                offset = body.get("offset", 0)
+                if offset == 0:
+                    return router._workday_p1
+                if offset == 2:
+                    return router._workday_p2
+                return {"total": 0, "jobPostings": []}
             if url.endswith("/JobBoardView/LoadSearchResults"):
                 assert isinstance(body, dict)
                 skip = body["opportunitySearch"]["Skip"]
@@ -297,11 +347,13 @@ async def test_multi_provider_ingestion_and_enrichment_seam(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Seam 1: All 5 providers ingest into SQLite WAL, strip HTML, normalize UTC dates & enrich."""
+    """Seam 1: All 6 providers ingest into SQLite WAL, strip HTML, normalize UTC dates & enrich."""
     router = _OfflineEdgeRouter()
     router.install(monkeypatch)
 
-    async with _app_session(tmp_path, _five_provider_companies()) as (app, client):
+    async with _app_session(
+        tmp_path, _five_provider_companies(include_workday=True)
+    ) as (app, client):
         # Verify WAL mode is active on the real SQLite database
         async with app.state.engine.connect() as conn:
             journal_mode = (await conn.execute(text("PRAGMA journal_mode"))).scalar_one()
@@ -309,31 +361,33 @@ async def test_multi_provider_ingestion_and_enrichment_seam(
 
         await _trigger_refresh_and_wait(app, client)
 
-        # Every one of the 5 companies logged a success FetchRun
+        # Every one of the 6 companies logged a success FetchRun
         runs_resp = await client.get("/api/v1/fetch-runs")
         assert runs_resp.status_code == 200
         runs = runs_resp.json()
-        assert len(runs) == 5
+        assert len(runs) == 6
         by_company = {run["company_id"]: run for run in runs}
-        assert set(by_company.keys()) == {
-            "acme_greenhouse",
-            "acme_lever",
-            "acme_ashby",
-            "acme_ultipro",
-            "northstar_browser",
+        expected_counts = {
+            "acme_greenhouse": 3,
+            "acme_lever": 3,
+            "acme_ashby": 3,
+            "acme_ultipro": 3,
+            "northstar_browser": 3,
+            "acme_workday": 4,
         }
+        assert set(by_company.keys()) == set(expected_counts.keys())
         for company_id, run in by_company.items():
             assert run["status"] == FetchRunStatus.SUCCESS.value, company_id
-            assert run["jobs_found"] == 3, company_id
-            assert run["new_jobs"] == 3, company_id
+            assert run["jobs_found"] == expected_counts[company_id], company_id
+            assert run["new_jobs"] == expected_counts[company_id], company_id
             assert run["error_message"] is None
 
-        # All 15 jobs persisted and reached enrichment_status == "done"
+        # All 19 jobs persisted and reached enrichment_status == "done"
         jobs_resp = await client.get("/api/v1/jobs", params={"limit": 50})
         assert jobs_resp.status_code == 200
         jobs_body = jobs_resp.json()
-        assert jobs_body["total"] == 15
-        assert len(jobs_body["items"]) == 15
+        assert jobs_body["total"] == 19
+        assert len(jobs_body["items"]) == 19
         assert router.ai_call_count >= 1
 
         by_title = {item["title"]: item for item in jobs_body["items"]}
@@ -341,11 +395,23 @@ async def test_multi_provider_ingestion_and_enrichment_seam(
             assert item["enrichment_status"] == EnrichmentStatus.DONE.value
             assert "raw_description" not in item
 
-        # Verify normalized UTC posted_date (Greenhouse -05:00 -> UTC, Ashby -08:00 -> UTC)
+        # Verify normalized UTC posted_date (Greenhouse -05:00 -> UTC, Workday startDate -> UTC)
         gh_backend = by_title["Senior Backend Engineer & Distributed Systems"]
         gh_posted = datetime.fromisoformat(gh_backend["posted_date"])
         assert gh_posted.replace(tzinfo=UTC) == datetime(2025, 1, 20, 14, 0, 0, tzinfo=UTC)
         assert gh_backend["role"] == "Backend"
+
+        wd_platform = by_title["Senior Software Engineer, Platform & Infra"]
+        assert wd_platform["company_id"] == "acme_workday"
+        wd_posted = datetime.fromisoformat(wd_platform["posted_date"])
+        assert wd_posted.replace(tzinfo=UTC) == datetime(2025, 3, 10, 0, 0, 0, tzinfo=UTC)
+        wd_detail = (await client.get(f"/api/v1/jobs/{wd_platform['id']}")).json()
+        assert "Build resilient distributed systems & APIs." in wd_detail["raw_description"]
+        assert "Python & Go" in wd_detail["raw_description"]
+        assert "<p>" not in wd_detail["raw_description"]
+        assert "<script>" not in wd_detail["raw_description"]
+        assert "__NOISE__" not in wd_detail["raw_description"]
+        assert "&amp;" not in wd_detail["raw_description"]
 
         # Deterministic rules extracted position_type, work_type, and duration; AI filled role
         gh_intern = by_title["Software Engineering Intern (Summer 2026)"]
@@ -738,3 +804,122 @@ async def test_concurrency_lock_sse_lifecycle_and_clean_lifespan_teardown_seam(
     assert not app.state.orchestrator.is_running
     unawaited = [w for w in caught_warnings if "was never awaited" in str(w.message)]
     assert unawaited == []
+
+
+async def test_per_company_schedule_and_single_company_refresh_seam(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seam 7: Restart-aware per-company schedule metadata + targeted single-company refresh."""
+    router = _OfflineEdgeRouter()
+    router.install(monkeypatch)
+
+    companies = [
+        {
+            "id": "acme_greenhouse",
+            "name": "Acme Greenhouse",
+            "careers_url": "https://boards.greenhouse.io/acme",
+            "fetcher_type": "greenhouse",
+            "config": {"board_token": "acme"},
+            "enabled": True,
+            "poll_interval_hours": 12,
+        },
+        {
+            "id": "acme_lever",
+            "name": "Acme Lever",
+            "careers_url": "https://jobs.lever.co/acme",
+            "fetcher_type": "lever",
+            "config": {"site": "acme", "page_size": 2},
+            "enabled": True,
+            "poll_interval_hours": 4,
+        },
+        {
+            "id": "acme_paused",
+            "name": "Acme Paused",
+            "careers_url": "https://jobs.ashbyhq.com/acme",
+            "fetcher_type": "ashby",
+            "config": {"job_board_name": "acme"},
+            "enabled": False,
+            "poll_interval_hours": 8,
+        },
+    ]
+
+    db_path = tmp_path / "schedule_seam.db"
+    db_url = f"sqlite+aiosqlite:///{db_path}"
+    companies_path = _write_companies_yaml(tmp_path, companies)
+
+    # Pre-seed SQLite FetchRun history for acme_greenhouse 2 hours ago before FastAPI lifespan
+    seed_engine, seed_sessionmaker = create_engine_and_sessionmaker(db_url)
+    await init_db(seed_engine)
+    seed_repo = StorageRepository(seed_sessionmaker)
+    await seed_repo.upsert_companies([CompanyConfig.model_validate(c) for c in companies])
+    last_started = (datetime.now(UTC) - timedelta(hours=2)).replace(microsecond=0)
+    await seed_repo.sync_fetch_outcome("acme_greenhouse", FetchOutcome(jobs=[]), last_started)
+    await seed_engine.dispose()
+
+    settings = AppSettings(
+        database_url=db_url,
+        companies_config_path=str(companies_path),
+        settings_config_path=str(tmp_path / "nonexistent_settings.yaml"),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+        ai_api_key="test-offline-ai-key",
+        default_poll_interval_hours=6,
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Verify restart-aware next_scheduled_run_at and effective poll_interval_hours
+            companies_resp = await client.get("/api/v1/companies")
+            assert companies_resp.status_code == 200
+            by_id = {c["id"]: c for c in companies_resp.json()}
+
+            gh = by_id["acme_greenhouse"]
+            assert gh["poll_interval_hours"] == 12
+            assert gh["next_scheduled_run_at"] is not None
+            gh_next = datetime.fromisoformat(gh["next_scheduled_run_at"])
+            expected_gh_next = last_started + timedelta(hours=12)
+            assert abs((gh_next - expected_gh_next).total_seconds()) < 5
+
+            lever = by_id["acme_lever"]
+            assert lever["poll_interval_hours"] == 4
+            assert lever["next_scheduled_run_at"] is not None
+
+            paused = by_id["acme_paused"]
+            assert paused["poll_interval_hours"] == 8
+            assert paused["next_scheduled_run_at"] is None
+
+            # 2. Trigger targeted single-company refresh for acme_lever only
+            refresh_resp = await client.post(
+                "/api/v1/refresh", params={"company_id": "acme_lever"}
+            )
+            assert refresh_resp.status_code == 202
+            bg_task = app.state.orchestrator.background_task
+            if bg_task is not None:
+                await bg_task
+
+            # acme_lever ran and ingested 3 jobs
+            lever_runs = (
+                await client.get("/api/v1/fetch-runs", params={"company_id": "acme_lever"})
+            ).json()
+            assert len(lever_runs) == 1
+            assert lever_runs[0]["status"] == FetchRunStatus.SUCCESS.value
+            assert lever_runs[0]["jobs_found"] == 3
+            assert lever_runs[0]["new_jobs"] == 3
+
+            # acme_greenhouse was NOT refreshed (still only the 1 pre-seeded FetchRun, 0 jobs)
+            gh_runs = (
+                await client.get("/api/v1/fetch-runs", params={"company_id": "acme_greenhouse"})
+            ).json()
+            assert len(gh_runs) == 1
+            assert gh_runs[0]["jobs_found"] == 0
+
+            lever_jobs = (
+                await client.get("/api/v1/jobs", params={"company_id": "acme_lever"})
+            ).json()
+            gh_jobs = (
+                await client.get("/api/v1/jobs", params={"company_id": "acme_greenhouse"})
+            ).json()
+            assert lever_jobs["total"] == 3
+            assert gh_jobs["total"] == 0

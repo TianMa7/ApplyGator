@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Request
 
 from applygator.core.config import AppSettings
@@ -23,3 +24,7 @@ def get_orchestrator(request: Request) -> SyncOrchestrator:
 
 def get_event_bus(request: Request) -> EventBus:
     return request.app.state.event_bus  # type: ignore[no-any-return]
+
+
+def get_scheduler(request: Request) -> AsyncIOScheduler | None:
+    return getattr(request.app.state, "scheduler", None)

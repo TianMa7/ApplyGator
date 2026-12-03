@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
 from applygator.api.deps import get_event_bus, get_orchestrator, get_settings
@@ -27,18 +27,33 @@ router = APIRouter(prefix="/refresh", tags=["refresh"])
 async def trigger_refresh(
     orchestrator: Annotated[SyncOrchestrator, Depends(get_orchestrator)],
     settings: Annotated[AppSettings, Depends(get_settings)],
+    company_id: Annotated[str | None, Query()] = None,
 ) -> RefreshTriggerResponse:
     """Trigger an asynchronous fetch + enrich cycle; returns 409 if already running."""
     companies = load_companies_config(Path(settings.companies_config_path))
+    target_ids: list[str] | None = None
+    if company_id is not None:
+        if not any(company.id == company_id for company in companies):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Company '{company_id}' not found.",
+            )
+        target_ids = [company_id]
+
     try:
-        orchestrator.start_background(companies)
+        orchestrator.start_background(companies, company_ids=target_ids)
     except AlreadyRunningError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
 
-    return RefreshTriggerResponse(started=True, message="Refresh started.")
+    message = (
+        f"Refresh started for {company_id}."
+        if company_id is not None
+        else "Refresh started."
+    )
+    return RefreshTriggerResponse(started=True, message=message)
 
 
 @router.get("/events", operation_id="streamRefreshEvents")

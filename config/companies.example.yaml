@@ -1,9 +1,9 @@
 # Copy to config/companies.yaml and customize for your target companies.
 # Never commit real personal config/companies.yaml files.
 #
-# Note: In v1, all enabled companies are polled together on the global
-# `default_poll_interval_hours` cadence (APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS).
-# `poll_interval_hours` is stored per company for planned per-company scheduling.
+# Each enabled company is scheduled independently on its own `poll_interval_hours`
+# cadence (falling back to APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS when omitted).
+# Next run times are seeded from SQLite FetchRun history across restarts.
 
 companies:
   # 1. Greenhouse Job Board API (boards.greenhouse.io / boards-api.greenhouse.io)
@@ -54,7 +54,25 @@ companies:
     enabled: false
     poll_interval_hours: 6
 
-  # 5. JS-rendered custom career pages (requires Playwright / `:full` Docker image)
+  # 5. Workday CXS Career Portal (*.myworkdayjobs.com)
+  - id: acme_workday
+    name: Acme Global (Workday)
+    careers_url: https://acme.wd5.myworkdayjobs.com/en-US/External
+    fetcher_type: workday
+    config:
+      host: acme.wd5.myworkdayjobs.com
+      tenant: acme
+      site: External
+      fetch_details: true
+      max_jobs: 200
+      # search_text: "engineer"
+      # applied_facets:
+      #   locationCountry:
+      #     - "bc33aa3152ec42d4995f4791a106ed09"
+    enabled: false
+    poll_interval_hours: 12
+
+  # 6. JS-rendered custom career pages (requires Playwright / `:full` Docker image)
   - id: northstar_browser
     name: Northstar Robotics (Custom Browser)
     careers_url: https://careers.northstar.example/careers

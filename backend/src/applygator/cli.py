@@ -4,15 +4,181 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
+from urllib.parse import urlparse
 
 import typer
 import uvicorn
 
 from applygator.core.config import AppSettings, load_companies_config
+from applygator.core.http import HttpClient
 from applygator.devtools.dry_run import execute_dry_run, format_dry_run_report
-from applygator.devtools.inspector import format_inspect_report, inspect_careers_url
+from applygator.devtools.inspector import (
+    derive_company_id,
+    format_inspect_report,
+    inspect_careers_url,
+    save_snapshot,
+)
+
+_WORKDAY_LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z]{2})?$")
+_WORKDAY_RESERVED_SEGMENTS = frozenset(
+    {"wday", "cxs", "job", "details", "login", "assets", "static"}
+)
+_WORKDAY_PROBE_PAYLOAD: dict[str, Any] = {
+    "appliedFacets": {},
+    "limit": 1,
+    "offset": 0,
+    "searchText": "",
+}
+_WORKDAY_PROBE_HEADERS: dict[str, str] = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+}
+
+
+def parse_workday_url(careers_url: str) -> dict[str, str] | None:
+    """Parse ``*.myworkdayjobs.com`` URLs into ``host``, ``tenant``, and ``site``.
+
+    Handles optional locale segments (e.g. ``/en-US/``), trailing slashes, and
+    direct ``/wday/cxs/{tenant}/{site}/...`` endpoints.
+    """
+    parsed = urlparse(careers_url.strip())
+    host = (parsed.hostname or "").lower().strip()
+    if not host.endswith(".myworkdayjobs.com"):
+        return None
+
+    labels = [label for label in host.split(".") if label]
+    if len(labels) < 3 or not labels[0]:
+        return None
+
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if not segments:
+        return None
+
+    # Direct CXS API URL: /wday/cxs/{tenant}/{site}/...
+    if (
+        len(segments) >= 4
+        and segments[0].lower() == "wday"
+        and segments[1].lower() == "cxs"
+    ):
+        return {"host": host, "tenant": segments[2], "site": segments[3]}
+
+    tenant = labels[0]
+    if len(segments) >= 2 and _WORKDAY_LOCALE_RE.match(segments[0]):
+        segments = segments[1:]
+
+    site: str | None = None
+    for seg in segments:
+        if seg.lower() not in _WORKDAY_RESERVED_SEGMENTS and not _WORKDAY_LOCALE_RE.match(seg):
+            site = seg
+            break
+
+    if not site:
+        return None
+
+    return {"host": host, "tenant": tenant, "site": site}
+
+
+async def probe_workday_board(
+    host: str,
+    tenant: str,
+    site: str,
+    *,
+    http_client: HttpClient | None = None,
+) -> dict[str, Any]:
+    """Probe the Workday CXS jobs endpoint with ``limit=1``."""
+    api_url = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
+
+    async def _run(client: HttpClient) -> dict[str, Any]:
+        payload = await client.post_json(
+            api_url,
+            json_body=dict(_WORKDAY_PROBE_PAYLOAD),
+            headers=dict(_WORKDAY_PROBE_HEADERS),
+        )
+        if not isinstance(payload, dict):
+            raise ValueError(f"Unexpected Workday probe response type: {type(payload).__name__}")
+        return payload
+
+    if http_client is not None:
+        return await _run(http_client)
+    async with HttpClient() as managed_client:
+        return await _run(managed_client)
+
+
+def format_workday_inspect_report(
+    *,
+    careers_url: str,
+    company_id: str,
+    host: str,
+    tenant: str,
+    site: str,
+    total_jobs: int | None,
+    snapshot_path: Path | None = None,
+) -> str:
+    """Format CLI output for a detected Workday board with a ready-to-paste YAML snippet."""
+    api_url = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
+    display_name = " ".join(part.capitalize() for part in company_id.split("_") if part) or tenant
+    total_str = str(total_jobs) if total_jobs is not None else "unknown"
+
+    lines = [
+        f"Company ID: {company_id}",
+        "Detected ATS: workday",
+        f"Probed API: {api_url}",
+        f"Total jobs reported: {total_str}",
+    ]
+    if snapshot_path is not None:
+        lines.append(f"Saved snapshot: {snapshot_path} (json)")
+    lines.extend(
+        [
+            "",
+            "Suggested config/companies.yaml snippet:",
+            f"  - id: {company_id}",
+            f"    name: {display_name}",
+            f"    careers_url: {careers_url}",
+            "    fetcher_type: workday",
+            "    config:",
+            f"      host: {host}",
+            f"      tenant: {tenant}",
+            f"      site: {site}",
+            "      fetch_details: true",
+            "      max_jobs: 200",
+            "    enabled: true",
+            "    poll_interval_hours: 6",
+        ]
+    )
+    return "\n".join(lines)
+
+
+async def _inspect_workday_url(
+    careers_url: str,
+    workday_parts: dict[str, str],
+    *,
+    company_id: str | None = None,
+    fixtures_root: Path = Path("backend/tests/fixtures"),
+    http_client: HttpClient | None = None,
+) -> str:
+    slug = company_id or derive_company_id(careers_url)
+    host = workday_parts["host"]
+    tenant = workday_parts["tenant"]
+    site = workday_parts["site"]
+    payload = await probe_workday_board(host, tenant, site, http_client=http_client)
+    snapshot_path = save_snapshot(slug, payload, ext="json", fixtures_root=fixtures_root)
+    total_jobs: int | None = None
+    if isinstance(payload.get("total"), int):
+        total_jobs = int(payload["total"])
+    elif isinstance(payload.get("jobPostings"), list):
+        total_jobs = len(payload["jobPostings"])
+    return format_workday_inspect_report(
+        careers_url=careers_url,
+        company_id=slug,
+        host=host,
+        tenant=tenant,
+        site=site,
+        total_jobs=total_jobs,
+        snapshot_path=snapshot_path,
+    )
 
 app = typer.Typer(name="applygator", help="ApplyGator job aggregator CLI.")
 dev_app = typer.Typer(name="dev", help="Developer inspection and offline schema tools.")
@@ -36,6 +202,21 @@ def dev_inspect(
     ] = None,
 ) -> None:
     """Fetch a careers URL, detect known ATS, and save a snapshot fixture."""
+    workday_parts = parse_workday_url(careers_url)
+    if workday_parts is not None:
+        try:
+            report = asyncio.run(
+                _inspect_workday_url(
+                    careers_url,
+                    workday_parts,
+                    company_id=company_id,
+                )
+            )
+            typer.echo(report)
+            return
+        except Exception:
+            pass
+
     result = asyncio.run(inspect_careers_url(careers_url, company_id=company_id))
     typer.echo(format_inspect_report(result))
 

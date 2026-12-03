@@ -5,10 +5,10 @@ Self-hosted, single-user job board aggregator that monitors company career pages
 ## Overview & Key Capabilities
 
 - **Single-worker self-hosted architecture:** Runs FastAPI, APScheduler 3.x (`AsyncIOScheduler`), and the compiled React dashboard in one container.
-- **Built-in ATS adapters + browser fallback:** Native public API fetchers for `greenhouse`, `lever`, `ashby`, and `ultipro` (UKG Pro), plus a CSS-selector-driven `custom_browser` fetcher backed by Playwright for JS-rendered career pages.
+- **Built-in ATS adapters + browser fallback:** Native public API fetchers for `greenhouse`, `lever`, `ashby`, `ultipro` (UKG Pro), and `workday` (CXS), plus a CSS-selector-driven `custom_browser` fetcher backed by Playwright for JS-rendered career pages.
 - **SQLite WAL persistence:** SQLAlchemy 2.1 (`aiosqlite`) with WAL mode, foreign keys enforced, deduplication by `(company_id, external_job_id)` / `(company_id, canonical_url)`, and safe expiration (2 consecutive clean misses + anomaly drop protection).
 - **Two-stage enrichment:** Deterministic regex/keyword extraction runs first on every new or updated posting, followed by optional batched OpenAI-compatible AI enrichment for remaining ambiguous fields.
-- **Live React dashboard:** Server-side SQL filtering and pagination over `/api/v1/jobs`, persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), single-flight manual refresh (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
+- **Live React dashboard:** Server-side SQL filtering and pagination over `/api/v1/jobs`, persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), per-company schedule visibility, single-flight manual refresh for all companies or a single company (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
 
 ---
 
@@ -33,7 +33,7 @@ APPLYGATOR_PORT=8000
 
 ### 2. Start the container
 
-**Default `:slim` build** (recommended when using `greenhouse`, `lever`, `ashby`, and `ultipro` only):
+**Default `:slim` build** (recommended when using `greenhouse`, `lever`, `ashby`, `ultipro`, and `workday` only):
 
 ```bash
 docker compose -f docker/docker-compose.yml up -d
@@ -64,7 +64,7 @@ BUILD_TARGET=full docker compose -f docker/docker-compose.yml up -d --build
 
 ### Supported Fetchers (`config/companies.yaml`)
 
-See [`config/companies.example.yaml`](config/companies.example.yaml) for full annotated examples of all 5 providers.
+See [`config/companies.example.yaml`](config/companies.example.yaml) for full annotated examples of all 6 providers.
 
 | `fetcher_type` | Target Platform | Canonical `config` Keys | Optional `config` Keys |
 | :--- | :--- | :--- | :--- |
@@ -72,6 +72,7 @@ See [`config/companies.example.yaml`](config/companies.example.yaml) for full an
 | `lever` | Lever Postings API | `site` *(or inferred from `careers_url`)* | `region` (`eu`), `page_size`, `max_pages` |
 | `ashby` | Ashby Job Board Posting API | `job_board_name` *(or inferred from `careers_url`)* | — |
 | `ultipro` | UKG Pro / UltiPro Recruiting | `host`, `tenant`, `board_id`, `fetch_details` *(default `true`)* | `page_size`, `max_pages` |
+| `workday` | Workday CXS Career Portal | `host`, `site`, `tenant` *(defaults to first host label)*, `fetch_details` *(default `true`)* | `max_jobs` *(default `200`)*, `search_text`, `applied_facets` |
 | `custom_browser` | JS-rendered custom career pages (Playwright) | `item_selector`, `title_selector`, `link_selector`, `location_selector`, `department_selector`, `employment_type_selector`, `work_type_selector`, `description_selector`, `posted_date_selector`, `id_attribute`, `fetch_detail_pages`, `detail_description_selector` | `wait_for_selector`, `detail_wait_for_selector`, `base_url`, `wait_until`, `timeout_ms` |
 
 ### Environment Variables & Settings (`.env` / `config/settings.yaml`)
@@ -83,7 +84,7 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 | `APPLYGATOR_AI_API_KEY` | *(unset)* | Optional API key for batched AI enrichment. If unset, AI enrichment is cleanly skipped and deterministic rules still run. |
 | `APPLYGATOR_AI_MODEL` | `gpt-4o-mini` | Chat-completions model name sent to the AI endpoint. |
 | `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of ambiguous jobs sent per AI batch request. |
-| `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` | `6` | Global scheduled polling interval in hours for all enabled companies. |
+| `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` | `6` | Default polling interval in hours used when a company does not set its own `poll_interval_hours`. |
 | `APPLYGATOR_DATABASE_URL` | `sqlite+aiosqlite:///data/applygator.db` | SQLAlchemy async database URL (`sqlite+aiosqlite:////app/data/applygator.db` in Docker). |
 | `APPLYGATOR_COMPANIES_CONFIG_PATH` | `config/companies.yaml` | Path to the company definitions YAML file. |
 | `APPLYGATOR_SETTINGS_CONFIG_PATH` | `config/settings.yaml` | Optional non-secret YAML defaults file. |
@@ -96,7 +97,7 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 
 > **AI provider compatibility:** `AIEnricher` speaks the OpenAI `/chat/completions` JSON contract (defaulting to `https://api.openai.com/v1` and accepting a custom `base_url` programmatically for OpenAI-compatible endpoints such as Gemini, OpenRouter, or local Ollama). When `APPLYGATOR_AI_API_KEY` is unset, enrichment completes using deterministic rules only; when an AI call fails transiently (e.g., 503), deterministic fields are still persisted and ambiguous jobs remain retryable on the next cycle.
 
-> **Polling cadence note (v1):** The built-in APScheduler job polls **all enabled companies together** on the single global `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` interval. The per-company `poll_interval_hours` field in `config/companies.yaml` is persisted in SQLite and reserved for planned per-company scheduling in a future release.
+> **Per-company polling & on-demand refresh:** Each enabled company runs on its own APScheduler `IntervalTrigger` job using its `poll_interval_hours` override (falling back to `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS`). On startup, next run times are seeded from SQLite `FetchRun` history (with staggered startup offsets for overdue or never-run companies), and live `next_scheduled_run_at` timestamps are exposed via `GET /api/v1/companies`. To trigger an immediate sync for all enabled companies, call `POST /api/v1/refresh`; to sync a single company on demand (or via the **Sync Now** button in the Companies & Health tab), call `POST /api/v1/refresh?company_id=<company_id>` (returns `202 Accepted`, `404 Not Found` if unknown, or `409 Conflict` if a sync is already running).
 
 ---
 
@@ -161,7 +162,7 @@ All commands run via `uv run applygator ...` (or `applygator ...` inside the con
    ```bash
    uv run applygator dev inspect https://company.example.com/careers --company-id my_company
    ```
-   This detects supported ATS platforms (`greenhouse`, `lever`, `ashby`, `ultipro`) and saves an HTML/JSON snapshot under `backend/tests/fixtures/my_company/`.
+   This detects supported ATS platforms (`greenhouse`, `lever`, `ashby`, `ultipro`, `workday`) and saves an HTML/JSON snapshot under `backend/tests/fixtures/my_company/`.
 
 2. **Configure or implement the fetcher:**
    - **If a supported ATS is detected:** Add a new entry to `config/companies.yaml` (no Python code required).

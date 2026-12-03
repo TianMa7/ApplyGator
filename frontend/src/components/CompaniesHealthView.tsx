@@ -13,6 +13,9 @@ import {
 interface CompaniesHealthViewProps {
   companies: CompanyRead[];
   refreshToken: number;
+  isRefreshing: boolean;
+  activeCompanyId: string | null;
+  onSyncCompany: (companyId: string) => Promise<void>;
   onReloadCompanies: () => Promise<void>;
   onSelectCompanyJobs: (companyId: string) => void;
 }
@@ -22,6 +25,9 @@ const RUN_LIMIT_OPTIONS = [25, 50, 100, 200];
 export function CompaniesHealthView({
   companies,
   refreshToken,
+  isRefreshing,
+  activeCompanyId,
+  onSyncCompany,
   onReloadCompanies,
   onSelectCompanyJobs,
 }: CompaniesHealthViewProps) {
@@ -148,6 +154,7 @@ export function CompaniesHealthView({
                   <th>Company</th>
                   <th>Fetcher</th>
                   <th>Poll Interval</th>
+                  <th>Next Run</th>
                   <th>State</th>
                   <th>Latest Run</th>
                   <th>Actions</th>
@@ -156,6 +163,7 @@ export function CompaniesHealthView({
               <tbody>
                 {companies.map((company) => {
                   const latest = latestRunByCompany.get(company.id);
+                  const isSyncingThis = isRefreshing && activeCompanyId === company.id;
                   return (
                     <tr
                       key={company.id}
@@ -177,6 +185,15 @@ export function CompaniesHealthView({
                         <code className="code-tag">{company.fetcher_type}</code>
                       </td>
                       <td>Every {company.poll_interval_hours}h</td>
+                      <td>
+                        {!company.enabled ? (
+                          <span className="job-meta">Disabled</span>
+                        ) : company.next_scheduled_run_at ? (
+                          <span>{formatDateTime(company.next_scheduled_run_at)}</span>
+                        ) : (
+                          <span className="job-meta">Paused</span>
+                        )}
+                      </td>
                       <td>
                         <span
                           className={`pill ${company.enabled ? "pill--active" : "pill--expired"}`}
@@ -201,6 +218,16 @@ export function CompaniesHealthView({
                       </td>
                       <td>
                         <div className="table-actions">
+                          {company.enabled && (
+                            <button
+                              type="button"
+                              className="btn-sm primary"
+                              disabled={isRefreshing}
+                              onClick={() => void onSyncCompany(company.id)}
+                            >
+                              {isSyncingThis ? "Syncing..." : "Sync Now"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn-sm"

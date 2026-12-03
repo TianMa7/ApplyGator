@@ -667,3 +667,117 @@ async def test_inspect_ultipro_probes_load_search_results_and_saves_json(tmp_pat
     assert saved["totalCount"] == 1
     assert len(fake_http.post_json_calls) == 1
     assert fake_http.post_json_calls[0][0] == api_url
+
+
+# ---------------------------------------------------------------------------
+# CLI dev inspect Workday Auto-Detection & YAML Snippet Formatting
+# ---------------------------------------------------------------------------
+
+
+def test_parse_workday_url_standard_localized_and_trailing_slashes() -> None:
+    from applygator.cli import parse_workday_url
+
+    assert parse_workday_url("https://acme.wd5.myworkdayjobs.com/External/") == {
+        "host": "acme.wd5.myworkdayjobs.com",
+        "tenant": "acme",
+        "site": "External",
+    }
+    assert parse_workday_url("https://globex.wd1.myworkdayjobs.com/en-US/GlobalCareers/") == {
+        "host": "globex.wd1.myworkdayjobs.com",
+        "tenant": "globex",
+        "site": "GlobalCareers",
+    }
+    assert parse_workday_url(
+        "https://corp.wd3.myworkdayjobs.com/wday/cxs/custom_tenant/Campus/jobs"
+    ) == {
+        "host": "corp.wd3.myworkdayjobs.com",
+        "tenant": "custom_tenant",
+        "site": "Campus",
+    }
+    assert parse_workday_url("https://boards.greenhouse.io/acme") is None
+    assert parse_workday_url("https://acme.wd5.myworkdayjobs.com/") is None
+
+
+async def test_probe_workday_board_sends_limit_1() -> None:
+    from applygator.cli import probe_workday_board
+
+    expected_api = "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/jobs"
+    fake_http = _FakeHttpClient(
+        post_json_responses={
+            expected_api: {
+                "total": 42,
+                "jobPostings": [{"title": "Senior Backend Engineer"}],
+            }
+        }
+    )
+
+    probed = await probe_workday_board(
+        "acme.wd5.myworkdayjobs.com",
+        "acme",
+        "External",
+        http_client=fake_http,  # type: ignore[arg-type]
+    )
+    assert probed["total"] == 42
+    assert fake_http.post_json_calls == [
+        (
+            expected_api,
+            {"appliedFacets": {}, "limit": 1, "offset": 0, "searchText": ""},
+        )
+    ]
+
+
+def test_cli_dev_inspect_workday_probes_limit_1_and_formats_yaml_snippet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from applygator.cli import app as cli_app
+    from applygator.core.http import HttpClient
+    from typer.testing import CliRunner
+
+    careers_url = "https://acme.wd5.myworkdayjobs.com/en-US/External/"
+    expected_api = "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/jobs"
+    cli_calls: list[tuple[str, Any]] = []
+
+    async def _fake_aenter(self: HttpClient) -> HttpClient:
+        return self
+
+    async def _fake_aexit(self: HttpClient, *args: Any) -> None:
+        return None
+
+    async def _fake_post_json(
+        self: HttpClient,
+        url: str,
+        json_body: dict[str, Any] | list[Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        cli_calls.append((url, json_body))
+        return {"total": 42, "jobPostings": [{"title": "Senior Backend Engineer"}]}
+
+    monkeypatch.setattr(HttpClient, "__aenter__", _fake_aenter)
+    monkeypatch.setattr(HttpClient, "__aexit__", _fake_aexit)
+    monkeypatch.setattr(HttpClient, "post_json", _fake_post_json)
+    monkeypatch.setattr(
+        "applygator.cli.save_snapshot",
+        lambda slug, content, ext="json", fixtures_root=tmp_path: save_snapshot(
+            slug, content, ext=ext, fixtures_root=tmp_path
+        ),
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli_app, ["dev", "inspect", careers_url])
+    assert result.exit_code == 0
+    assert cli_calls == [
+        (
+            expected_api,
+            {"appliedFacets": {}, "limit": 1, "offset": 0, "searchText": ""},
+        )
+    ]
+    assert "Detected ATS: workday" in result.output
+    assert "Total jobs reported: 42" in result.output
+    assert "fetcher_type: workday" in result.output
+    assert "host: acme.wd5.myworkdayjobs.com" in result.output
+    assert "tenant: acme" in result.output
+    assert "site: External" in result.output
+    assert "fetch_details: true" in result.output
+    assert "max_jobs: 200" in result.output
+    assert (tmp_path / "acme" / "snapshot.json").is_file()

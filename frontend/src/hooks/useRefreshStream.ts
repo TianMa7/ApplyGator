@@ -173,16 +173,20 @@ export function useRefreshStream(onRunFinished?: () => void) {
     };
   }, []);
 
-  const startRefresh = useCallback(async () => {
+  const startRefresh = useCallback(async (companyId?: string) => {
     setState((prev) => ({ ...prev, isTriggering: true }));
     try {
-      const res = await triggerRefresh();
+      const res = await triggerRefresh(
+        companyId ? { query: { company_id: companyId } } : undefined,
+      );
       if (res.data) {
         setState((prev) => ({
           ...prev,
           isTriggering: false,
           isRefreshing: true,
-          notice: res.data.message || "Refresh started.",
+          notice:
+            res.data.message ||
+            (companyId ? `Refresh started for ${companyId}.` : "Refresh started."),
           noticeTone: "info",
         }));
         return;
@@ -195,6 +199,18 @@ export function useRefreshStream(onRunFinished?: () => void) {
           isRefreshing: true,
           notice: "A refresh run is already in progress. Streaming live progress...",
           noticeTone: "warning",
+        }));
+        return;
+      }
+
+      if (res.response?.status === 404) {
+        setState((prev) => ({
+          ...prev,
+          isTriggering: false,
+          notice: companyId
+            ? `Company '${companyId}' was not found in configuration.`
+            : "Requested company was not found.",
+          noticeTone: "error",
         }));
         return;
       }

@@ -2,6 +2,15 @@
 
 All notable changes to ApplyGator are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Workday CXS ATS Adapter:** Added native `workday` fetcher (`*.myworkdayjobs.com`) supporting CXS pagination (`limit <= 20`), concurrent detail enrichment (`asyncio.Semaphore`), relative/ISO UTC `posted_date` normalization, multi-location deduplication, and HTML stripping.
+- **Restart-Aware Per-Company Scheduling:** Upgraded APScheduler to register independent per-company `IntervalTrigger` jobs using `poll_interval_hours` (with `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` fallback), seeded from SQLite `FetchRun` history across restarts with startup stagger and FIFO single-flight queue draining.
+- **CLI `dev inspect` Workday Auto-Detection:** Added `*.myworkdayjobs.com` URL parsing (including optional locale segments like `/en-US/` and trailing slashes), `limit=1` CXS API probing, and ready-to-paste `config/companies.yaml` snippet generation.
+- **Single-Company Refresh & Schedule Metadata:** Added optional `company_id` query parameter on `POST /api/v1/refresh` (`202` / `404` / `409`), exposed `poll_interval_hours` and live `next_scheduled_run_at` on `GET /api/v1/companies`, and updated the React **Companies & Health** tab with effective cadence, next scheduled run display, and per-company **Sync Now** controls.
+- **Expanded Offline E2E Tests & Docs:** Added `workday` as the 6th provider in offline E2E seam tests, added a restart-aware scheduling + single-company refresh E2E seam test, and updated `config/companies.example.yaml` and `README.md`.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

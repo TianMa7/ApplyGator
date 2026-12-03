@@ -7,7 +7,7 @@ export type ClientOptions = {
 /**
  * CompanyRead
  *
- * Serialized company record.
+ * Serialized company record enriched with live schedule metadata.
  */
 export type CompanyRead = {
     /**
@@ -34,6 +34,10 @@ export type CompanyRead = {
      * Poll Interval Hours
      */
     poll_interval_hours: number;
+    /**
+     * Next Scheduled Run At
+     */
+    next_scheduled_run_at?: string | null;
 };
 
 /**
@@ -565,9 +569,23 @@ export type UpdateJobResponse = UpdateJobResponses[keyof UpdateJobResponses];
 export type TriggerRefreshData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Company Id
+         */
+        company_id?: string | null;
+    };
     url: '/api/v1/refresh';
 };
+
+export type TriggerRefreshErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TriggerRefreshError = TriggerRefreshErrors[keyof TriggerRefreshErrors];
 
 export type TriggerRefreshResponses = {
     /**

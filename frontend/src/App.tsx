@@ -405,6 +405,9 @@ export function App() {
         <CompaniesHealthView
           companies={companies}
           refreshToken={refreshToken}
+          isRefreshing={refresh.isRefreshing || refresh.isTriggering}
+          activeCompanyId={refresh.currentCompanyId}
+          onSyncCompany={refresh.startRefresh}
           onReloadCompanies={loadCompanies}
           onSelectCompanyJobs={handleSelectCompanyJobs}
         />
