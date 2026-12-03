@@ -16,14 +16,28 @@
           "location": "San Francisco, CA"
         }
       ],
-      "isRemote": false,
+      "isRemote": true,
       "workplaceType": "Hybrid",
       "publishedAt": "2025-02-05T11:15:00-08:00",
       "isListed": true,
       "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-job-001",
       "applyUrl": "https://jobs.ashbyhq.com/acme/ashby-job-001/application",
       "descriptionHtml": "<div><script>alert('x')</script><p>Own multi-region Kubernetes &amp; observability.</p></div>",
-      "descriptionPlain": "Own multi-region Kubernetes & observability."
+      "descriptionPlain": "Own multi-region Kubernetes & observability.",
+      "compensation": {
+        "compensationTierSummary": "$190K – $230K",
+        "scrapeableCompensationSalarySummary": "$190K – $230K",
+        "summaryComponents": [
+          {
+            "summary": "$190K – $230K",
+            "compensationType": "Salary",
+            "interval": "1 YEAR",
+            "currencyCode": "USD",
+            "minValue": 190000,
+            "maxValue": 230000
+          }
+        ]
+      }
     },
     {
       "id": "ashby-job-002",
@@ -32,6 +46,13 @@
       "team": "Web Experience",
       "employmentType": "FullTime",
       "location": "United States",
+      "address": {
+        "postalAddress": {
+          "addressLocality": "Austin",
+          "addressRegion": "TX",
+          "addressCountry": "United States"
+        }
+      },
       "secondaryLocations": [],
       "isRemote": true,
       "workplaceType": null,
@@ -39,7 +60,12 @@
       "isListed": true,
       "jobUrl": "https://jobs.ashbyhq.com/acme/ashby-job-002",
       "descriptionHtml": "",
-      "descriptionPlain": "Build fast TypeScript & React dashboards."
+      "descriptionPlain": "Build fast TypeScript & React dashboards.",
+      "compensation": {
+        "compensationTierSummary": null,
+        "scrapeableCompensationSalarySummary": "$140K – $170K + equity",
+        "summaryComponents": []
+      }
     },
     {
       "id": null,
@@ -58,7 +84,26 @@
       "publishedAt": null,
       "isListed": true,
       "jobUrl": "https://jobs.ashbyhq.com/acme/research-scientist-intern",
-      "descriptionHtml": "&lt;p&gt;Explore novel training algorithms.&lt;/p&gt;"
+      "descriptionHtml": "&lt;p&gt;Explore novel training algorithms.&lt;/p&gt;",
+      "compensation": {
+        "compensationTierSummary": "CA$55 – CA$65 / hr",
+        "compensationTiers": [
+          {
+            "id": "tier-intern",
+            "title": "Hourly Rate",
+            "components": [
+              {
+                "summary": "CA$55 – CA$65 / hr",
+                "compensationType": "Salary",
+                "interval": "1 HOUR",
+                "currencyCode": "CAD",
+                "minValue": 55,
+                "maxValue": 65
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "ashby-job-unlisted",

@@ -20,6 +20,11 @@ from applygator.fetchers.ats._utils import (
     dedupe_locations,
     format_display_location,
     is_valid_http_url,
+    normalize_currency,
+    normalize_employment_type,
+    normalize_pay_period,
+    normalize_workplace_type,
+    parse_float,
     parse_utc_datetime,
 )
 from applygator.fetchers.base import BaseFetcher
@@ -129,17 +134,17 @@ def _extract_location_string(entry: Any) -> str | None:
     return clean_text(entry.get("LocalizedDescription") or entry.get("localizedDescription"))
 
 
-def _extract_detail_text(detail_html: str) -> str:
-    """Extract clean plain-text description from UltiPro's embedded CandidateOpportunityDetail JSON.
+def _extract_detail_payload(detail_html: str) -> dict[str, Any] | None:
+    """Extract embedded CandidateOpportunityDetail JSON payload from UltiPro detail HTML.
 
     UltiPro OpportunityDetail pages are Knockout.js SPAs whose static DOM contains
     empty data-bound template shells while the real opportunity payload lives inside a
-    ``<script>`` call to ``CandidateOpportunityDetail({...})``. Returns ``""`` when the
-    embedded payload or its ``Description`` field is absent so callers fall back cleanly
-    to ``BriefDescription`` rather than capturing Knockout template noise.
+    ``<script>`` call to ``CandidateOpportunityDetail({...})``. Returns ``None`` when
+    the embedded payload is absent or malformed so callers fall back cleanly to list
+    fields and ``BriefDescription``.
     """
     if not detail_html or not detail_html.strip():
-        return ""
+        return None
 
     decoder = json.JSONDecoder()
     tree = LexborHTMLParser(detail_html)
@@ -155,50 +160,173 @@ def _extract_detail_text(detail_html: str) -> str:
             except json.JSONDecodeError:
                 continue
 
-            if not isinstance(parsed, dict):
-                continue
+            if isinstance(parsed, dict):
+                return parsed
 
-            desc_raw = parsed.get("Description")
-            if not isinstance(desc_raw, str) or not desc_raw.strip():
-                desc_raw = parsed.get("description")
-            if isinstance(desc_raw, str) and desc_raw.strip():
-                cleaned = html_to_text(desc_raw)
-                if cleaned:
-                    return cleaned
+    return None
 
+
+def _extract_detail_text(detail_html: str) -> str:
+    """Extract clean plain-text description from UltiPro's embedded CandidateOpportunityDetail."""
+    payload = _extract_detail_payload(detail_html)
+    if payload is None:
+        return ""
+    desc_raw = payload.get("Description")
+    if not isinstance(desc_raw, str) or not desc_raw.strip():
+        desc_raw = payload.get("description")
+    if isinstance(desc_raw, str) and desc_raw.strip():
+        return html_to_text(desc_raw)
     return ""
 
 
-def _extract_employment_type(item: dict[str, Any]) -> str | None:
-    """Extract normalized employment type hint from an UltiPro opportunity."""
-    explicit = clean_text(item.get("EmploymentType") or item.get("employmentType"))
-    if explicit:
-        return explicit
-
-    full_time = item.get("FullTime")
-    if full_time is None:
-        full_time = item.get("fullTime")
-    if isinstance(full_time, bool):
-        return "Full-time" if full_time else "Part-time"
-    return None
-
-
-def _extract_work_type_hint(item: dict[str, Any], locations: list[str]) -> str | None:
-    """Extract work type hint (e.g. Remote, Hybrid) from UltiPro opportunity fields."""
-    is_remote = item.get("IsRemote")
-    if is_remote is None:
-        is_remote = item.get("isRemote")
-    if is_remote is True:
-        return "Remote"
-
-    for key in ("WorkType", "workType", "WorkplaceType", "workplaceType", "RemoteType"):
-        val = clean_text(item.get(key))
+def _extract_category_name(source: dict[str, Any]) -> str | None:
+    """Extract department/category name from an UltiPro search item or detail payload."""
+    for key in (
+        "JobCategoryName",
+        "jobCategoryName",
+        "Department",
+        "department",
+        "OrganizationUnit",
+        "organizationUnit",
+    ):
+        val = clean_text(source.get(key))
         if val:
             return val
 
-    if any("remote" in loc.casefold() for loc in locations):
-        return "Remote"
+    category = source.get("Category") or source.get("category")
+    if isinstance(category, str):
+        return clean_text(category)
+    if isinstance(category, dict):
+        return clean_text(
+            category.get("Name")
+            or category.get("name")
+            or category.get("LocalizedName")
+            or category.get("localizedName")
+        )
     return None
+
+
+def _extract_employment_type(
+    item: dict[str, Any],
+    detail: dict[str, Any] | None = None,
+) -> str | None:
+    """Extract normalized employment type from UltiPro detail and search fields."""
+    sources = [s for s in (detail, item) if isinstance(s, dict)]
+
+    for source in sources:
+        for key in ("EmploymentType", "employmentType", "TimeType", "timeType"):
+            explicit = clean_text(source.get(key))
+            if explicit:
+                return normalize_employment_type(explicit)
+
+    for source in sources:
+        full_time = source.get("FullTime")
+        if full_time is None:
+            full_time = source.get("fullTime")
+        if isinstance(full_time, bool):
+            return "full_time" if full_time else "part_time"
+
+    return None
+
+
+def _extract_work_type(
+    item: dict[str, Any],
+    detail: dict[str, Any] | None,
+    locations: list[str],
+) -> tuple[str | None, str | None]:
+    """Extract (work_type_hint, workplace_type) from UltiPro fields and locations."""
+    sources = [s for s in (detail, item) if isinstance(s, dict)]
+
+    # Check explicit workplace/work type labels before boolean IsRemote
+    work_type_keys = (
+        "WorkType",
+        "workType",
+        "WorkplaceType",
+        "workplaceType",
+        "RemoteType",
+        "remoteType",
+    )
+    for source in sources:
+        for key in work_type_keys:
+            val = clean_text(source.get(key))
+            if val:
+                return val, normalize_workplace_type(val)
+
+    for source in sources:
+        is_remote = source.get("IsRemote")
+        if is_remote is None:
+            is_remote = source.get("isRemote")
+        if is_remote is True:
+            return "Remote", "remote"
+
+    if any("remote" in loc.casefold() for loc in locations):
+        return "Remote", "remote"
+
+    return None, None
+
+
+def _extract_compensation(
+    item: dict[str, Any],
+    detail: dict[str, Any] | None,
+) -> tuple[float | None, float | None, str | None, str | None, str | None]:
+    """Extract optional compensation fields if exposed in UltiPro JSON payloads."""
+    sources = [s for s in (detail, item) if isinstance(s, dict)]
+
+    for source in sources:
+        comp_obj = (
+            source.get("Compensation")
+            or source.get("compensation")
+            or source.get("SalaryRange")
+            or source.get("salaryRange")
+        )
+        if isinstance(comp_obj, dict):
+            pay_min = parse_float(
+                comp_obj.get("Minimum")
+                or comp_obj.get("minimum")
+                or comp_obj.get("Min")
+                or comp_obj.get("min")
+            )
+            pay_max = parse_float(
+                comp_obj.get("Maximum")
+                or comp_obj.get("maximum")
+                or comp_obj.get("Max")
+                or comp_obj.get("max")
+            )
+            pay_currency = normalize_currency(
+                comp_obj.get("CurrencyCode")
+                or comp_obj.get("currencyCode")
+                or comp_obj.get("Currency")
+                or comp_obj.get("currency")
+            )
+            pay_period = normalize_pay_period(
+                comp_obj.get("Period")
+                or comp_obj.get("period")
+                or comp_obj.get("Interval")
+                or comp_obj.get("interval")
+                or comp_obj.get("PayFrequency")
+            )
+            pay_raw = clean_text(
+                comp_obj.get("Summary")
+                or comp_obj.get("summary")
+                or comp_obj.get("DisplayText")
+            )
+            if any(v is not None for v in (pay_min, pay_max, pay_raw)):
+                return pay_min, pay_max, pay_currency, pay_period, pay_raw
+
+        pay_min = parse_float(source.get("MinimumPay") or source.get("minimumPay"))
+        pay_max = parse_float(source.get("MaximumPay") or source.get("maximumPay"))
+        pay_currency = normalize_currency(source.get("PayCurrency") or source.get("CurrencyCode"))
+        pay_period = normalize_pay_period(source.get("PayPeriod") or source.get("PayFrequency"))
+        pay_raw = clean_text(
+            source.get("CompensationSummary")
+            or source.get("compensationSummary")
+            or source.get("PayRange")
+            or source.get("payRange")
+        )
+        if any(v is not None for v in (pay_min, pay_max, pay_raw)):
+            return pay_min, pay_max, pay_currency, pay_period, pay_raw
+
+    return None, None, None, None, None
 
 
 def _build_canonical_url(host: str, tenant: str, board_id: str, opportunity_id: str) -> str:
@@ -212,10 +340,14 @@ def _parse_opportunity(
     host: str,
     tenant: str,
     board_id: str,
-    detail_description: str | None = None,
+    detail_payload: dict[str, Any] | None = None,
 ) -> RawJob | None:
-    """Convert a single UltiPro opportunity dictionary into a RawJob."""
-    title = clean_text(item.get("Title") or item.get("title"))
+    """Convert an UltiPro opportunity dict (plus optional detail payload) into RawJob."""
+    title = clean_text(item.get("Title") or item.get("title")) or (
+        clean_text(detail_payload.get("Title") or detail_payload.get("title"))
+        if detail_payload is not None
+        else None
+    )
     if not title:
         return None
 
@@ -229,6 +361,8 @@ def _parse_opportunity(
         return None
 
     raw_locations = item.get("Locations") or item.get("locations")
+    if (not isinstance(raw_locations, list) or not raw_locations) and detail_payload is not None:
+        raw_locations = detail_payload.get("Locations") or detail_payload.get("locations")
     loc_candidates: list[str | None] = []
     if isinstance(raw_locations, list):
         for loc_entry in raw_locations:
@@ -237,14 +371,28 @@ def _parse_opportunity(
     locations = dedupe_locations(loc_candidates)
     location = format_display_location(locations)
 
-    department = (
-        clean_text(item.get("JobCategoryName") or item.get("jobCategoryName"))
-        or clean_text(item.get("Department") or item.get("department"))
-        or clean_text(item.get("OrganizationUnit") or item.get("organizationUnit"))
+    department = _extract_category_name(item) or (
+        _extract_category_name(detail_payload) if detail_payload is not None else None
     )
-    employment_type = _extract_employment_type(item)
-    work_type_hint = _extract_work_type_hint(item, locations)
+    employment_type = _extract_employment_type(item, detail_payload)
+    work_type_hint, workplace_type = _extract_work_type(item, detail_payload, locations)
+    pay_min, pay_max, pay_currency, pay_period, pay_raw = _extract_compensation(
+        item, detail_payload
+    )
+
     posted_date = parse_utc_datetime(item.get("PostedDate") or item.get("postedDate"))
+    if posted_date is None and detail_payload is not None:
+        posted_date = parse_utc_datetime(
+            detail_payload.get("PostedDate") or detail_payload.get("postedDate")
+        )
+
+    detail_description = ""
+    if detail_payload is not None:
+        desc_raw = detail_payload.get("Description")
+        if not isinstance(desc_raw, str) or not desc_raw.strip():
+            desc_raw = detail_payload.get("description")
+        if isinstance(desc_raw, str) and desc_raw.strip():
+            detail_description = html_to_text(desc_raw)
 
     brief_raw = item.get("BriefDescription") or item.get("briefDescription")
     brief_text = html_to_text(str(brief_raw)) if brief_raw else ""
@@ -259,7 +407,13 @@ def _parse_opportunity(
         locations=locations,
         department=department,
         employment_type=employment_type,
+        workplace_type=workplace_type,
         work_type_hint=work_type_hint,
+        pay_min=pay_min,
+        pay_max=pay_max,
+        pay_currency=pay_currency,
+        pay_period=pay_period,
+        pay_raw=pay_raw,
         posted_date=posted_date,
     )
 
@@ -312,16 +466,16 @@ class UltiProFetcher(BaseFetcher):
 
         return opportunities, pages_fetched
 
-    async def _fetch_detail_descriptions(
+    async def _fetch_detail_payloads(
         self,
         client: HttpClient,
         opportunities: list[dict[str, Any]],
         host: str,
         tenant: str,
         board_id: str,
-    ) -> dict[str, str]:
+    ) -> dict[str, dict[str, Any]]:
         semaphore = asyncio.Semaphore(_DETAIL_CONCURRENCY)
-        descriptions: dict[str, str] = {}
+        details: dict[str, dict[str, Any]] = {}
 
         async def _fetch_one(opp_id: str) -> None:
             detail_url = _build_canonical_url(host, tenant, board_id, opp_id)
@@ -330,9 +484,9 @@ class UltiProFetcher(BaseFetcher):
                     html = await client.get_text(detail_url)
                 except Exception:
                     return
-            extracted = _extract_detail_text(html)
-            if extracted:
-                descriptions[opp_id] = extracted
+            extracted = _extract_detail_payload(html)
+            if extracted is not None:
+                details[opp_id] = extracted
 
         opp_ids: list[str] = []
         seen_ids: set[str] = set()
@@ -346,7 +500,7 @@ class UltiProFetcher(BaseFetcher):
                 opp_ids.append(opp_id)
 
         await asyncio.gather(*(_fetch_one(opp_id) for opp_id in opp_ids))
-        return descriptions
+        return details
 
     async def fetch(self, company: CompanyConfig) -> FetchOutcome:
         started = time.perf_counter()
@@ -373,7 +527,7 @@ class UltiProFetcher(BaseFetcher):
                     self._http_client, search_url, page_size, max_pages
                 )
                 detail_map = (
-                    await self._fetch_detail_descriptions(
+                    await self._fetch_detail_payloads(
                         self._http_client, opportunities, host, tenant, board_id
                     )
                     if fetch_details and opportunities
@@ -385,7 +539,7 @@ class UltiProFetcher(BaseFetcher):
                         client, search_url, page_size, max_pages
                     )
                     detail_map = (
-                        await self._fetch_detail_descriptions(
+                        await self._fetch_detail_payloads(
                             client, opportunities, host, tenant, board_id
                         )
                         if fetch_details and opportunities
@@ -413,7 +567,7 @@ class UltiProFetcher(BaseFetcher):
                 host=host,
                 tenant=tenant,
                 board_id=board_id,
-                detail_description=detail_map.get(opp_id),
+                detail_payload=detail_map.get(opp_id),
             )
             if job is None:
                 continue

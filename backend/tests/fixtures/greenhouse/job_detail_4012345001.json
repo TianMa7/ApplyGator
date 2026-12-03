@@ -1,0 +1,13 @@
+{
+  "id": 4012345001,
+  "title": "Senior Backend Engineer & Distributed Systems",
+  "pay_input_ranges": [
+    {
+      "min_cents": 16500000,
+      "max_cents": 21000000,
+      "currency_type": "USD",
+      "title": "US Base Salary",
+      "blurb": "$165,000 - $210,000 USD annually"
+    }
+  ]
+}

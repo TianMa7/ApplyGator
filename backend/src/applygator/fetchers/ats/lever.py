@@ -15,6 +15,11 @@ from applygator.fetchers.ats._utils import (
     dedupe_locations,
     format_display_location,
     is_valid_http_url,
+    normalize_currency,
+    normalize_employment_type,
+    normalize_pay_period,
+    normalize_workplace_type,
+    parse_float,
     parse_utc_datetime,
 )
 from applygator.fetchers.base import BaseFetcher
@@ -90,6 +95,32 @@ def _build_description(item: dict[str, Any]) -> str:
     return "\n\n".join(sections)
 
 
+def _extract_compensation(
+    item: dict[str, Any],
+) -> tuple[float | None, float | None, str | None, str | None, str | None]:
+    """Parse Lever salaryRange and salaryDescriptionPlain into normalized pay fields."""
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_currency: str | None = None
+    pay_period: str | None = None
+
+    salary_range = item.get("salaryRange")
+    if isinstance(salary_range, dict):
+        pay_min = parse_float(salary_range.get("min"))
+        pay_max = parse_float(salary_range.get("max"))
+        pay_currency = normalize_currency(salary_range.get("currency"))
+        pay_period = normalize_pay_period(salary_range.get("interval"))
+
+    pay_raw = clean_text(item.get("salaryDescriptionPlain"))
+    if pay_raw is None:
+        raw_html = item.get("salaryDescription")
+        if isinstance(raw_html, str) and raw_html.strip():
+            cleaned = html_to_text(raw_html)
+            pay_raw = cleaned or None
+
+    return pay_min, pay_max, pay_currency, pay_period, pay_raw
+
+
 def _parse_job(item: dict[str, Any]) -> RawJob | None:
     """Convert a single Lever API posting into a RawJob."""
     title = clean_text(item.get("text"))
@@ -119,8 +150,9 @@ def _parse_job(item: dict[str, Any]) -> RawJob | None:
     locations = dedupe_locations(loc_candidates)
     location = format_display_location(locations)
 
-    department = clean_text(cat.get("department")) or clean_text(cat.get("team"))
-    employment_type = clean_text(cat.get("commitment"))
+    department = clean_text(cat.get("department"))
+    team = clean_text(cat.get("team"))
+    employment_type = normalize_employment_type(cat.get("commitment"))
 
     raw_workplace = clean_text(item.get("workplaceType"))
     work_type_hint = (
@@ -128,6 +160,9 @@ def _parse_job(item: dict[str, Any]) -> RawJob | None:
         if raw_workplace is None or raw_workplace.casefold() == "unspecified"
         else raw_workplace
     )
+    workplace_type = normalize_workplace_type(work_type_hint)
+
+    pay_min, pay_max, pay_currency, pay_period, pay_raw = _extract_compensation(item)
 
     posted_date = parse_utc_datetime(item.get("createdAt"))
 
@@ -139,8 +174,15 @@ def _parse_job(item: dict[str, Any]) -> RawJob | None:
         location=location,
         locations=locations,
         department=department,
+        team=team,
         employment_type=employment_type,
+        workplace_type=workplace_type,
         work_type_hint=work_type_hint,
+        pay_min=pay_min,
+        pay_max=pay_max,
+        pay_currency=pay_currency,
+        pay_period=pay_period,
+        pay_raw=pay_raw,
         posted_date=posted_date,
     )
 

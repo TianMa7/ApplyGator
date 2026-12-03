@@ -58,8 +58,15 @@ class RawJob(BaseModel):
     location: str | None = None
     locations: list[str] = Field(default_factory=list)
     department: str | None = None
+    team: str | None = None
     employment_type: str | None = None
+    workplace_type: str | None = None
     work_type_hint: str | None = None
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_currency: str | None = None
+    pay_period: str | None = None
+    pay_raw: str | None = None
     posted_date: datetime | None = None
 
 

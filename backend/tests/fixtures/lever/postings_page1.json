@@ -17,6 +17,13 @@
       ],
       "team": "Ranking"
     },
+    "salaryRange": {
+      "min": 180000,
+      "max": 225000,
+      "currency": "USD",
+      "interval": "per-year-salary"
+    },
+    "salaryDescriptionPlain": "$180,000 - $225,000 USD per year",
     "description": "<div><p>Design &amp; deploy production ML ranking models.</p></div>",
     "descriptionPlain": "Design & deploy production ML ranking models.",
     "lists": [
@@ -42,6 +49,12 @@
       "allLocations": [
         "Remote (US)"
       ]
+    },
+    "salaryRange": {
+      "min": 55,
+      "max": 65,
+      "currency": "USD",
+      "interval": "per-hour-wage"
     },
     "description": "",
     "descriptionPlain": "Work on streaming ingestion pipelines.",

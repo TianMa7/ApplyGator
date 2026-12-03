@@ -72,15 +72,22 @@ async def test_lever_fetch_paginates_fixtures_and_invariants() -> None:
     ]
     _assert_schema_invariants(outcome.jobs)
 
-    # Job 1: multi-location, HTML + lists + additional, ms epoch -> UTC
+    # Job 1: multi-location, HTML + lists + additional, salaryRange (year) + salaryDescriptionPlain
     j1 = outcome.jobs[0]
     assert j1.external_job_id == "a1b2c3d4-0001-4000-8000-000000000001"
     assert j1.title == "Machine Learning Engineer"
     assert j1.locations == ["New York, NY", "San Francisco, CA", "Seattle, WA"]
     assert j1.location == "New York, NY; San Francisco, CA; Seattle, WA"
     assert j1.department == "Applied AI"
-    assert j1.employment_type == "Full-time"
+    assert j1.team == "Ranking"
+    assert j1.employment_type == "full_time"
+    assert j1.workplace_type == "hybrid"
     assert j1.work_type_hint == "hybrid"
+    assert j1.pay_min == 180000.0
+    assert j1.pay_max == 225000.0
+    assert j1.pay_currency == "USD"
+    assert j1.pay_period == "year"
+    assert j1.pay_raw == "$180,000 - $225,000 USD per year"
     assert j1.posted_date == datetime.fromtimestamp(1737381600, tz=UTC)
     assert "<div" not in j1.raw_description
     assert "Design & deploy production ML ranking models." in j1.raw_description
@@ -88,12 +95,19 @@ async def test_lever_fetch_paginates_fixtures_and_invariants() -> None:
     assert "Train neural retrieval models" in j1.raw_description
     assert "Competitive equity & benefits." in j1.raw_description
 
-    # Job 2: department null -> falls back to team, plain description fallback
+    # Job 2: department null, team set, Internship -> intern, hourly salaryRange
     j2 = outcome.jobs[1]
     assert j2.external_job_id == "a1b2c3d4-0002-4000-8000-000000000002"
-    assert j2.department == "Data Platform"
-    assert j2.employment_type == "Internship"
+    assert j2.department is None
+    assert j2.team == "Data Platform"
+    assert j2.employment_type == "intern"
+    assert j2.workplace_type == "remote"
     assert j2.work_type_hint == "remote"
+    assert j2.pay_min == 55.0
+    assert j2.pay_max == 65.0
+    assert j2.pay_currency == "USD"
+    assert j2.pay_period == "hour"
+    assert j2.pay_raw is None
     assert j2.raw_description == "Work on streaming ingestion pipelines."
 
     # Job 3 (page 2): nullable id & date, workplaceType "unspecified" -> None
@@ -103,9 +117,47 @@ async def test_lever_fetch_paginates_fixtures_and_invariants() -> None:
     assert j3.locations == ["Austin, TX"]
     assert j3.location == "Austin, TX"
     assert j3.department == "Operations"
-    assert j3.employment_type == "Contract"
+    assert j3.team is None
+    assert j3.employment_type == "contract"
+    assert j3.workplace_type is None
     assert j3.work_type_hint is None
+    assert j3.pay_min is None
     assert j3.posted_date is None
+
+
+async def test_lever_normalizes_onsite_workplace_type() -> None:
+    mock_client = AsyncMock(spec=HttpClient)
+    mock_client.get_json = AsyncMock(
+        return_value=[
+            {
+                "id": "onsite-1",
+                "text": "Hardware Engineer",
+                "hostedUrl": "https://jobs.lever.co/acme/onsite-1",
+                "workplaceType": "on-site",
+                "categories": {
+                    "commitment": "Full-time",
+                    "department": "Hardware",
+                    "team": "Robotics",
+                    "location": "Boston, MA",
+                },
+            }
+        ]
+    )
+    fetcher = LeverFetcher(http_client=mock_client)
+    company = CompanyConfig(
+        id="acme_onsite",
+        name="Acme",
+        careers_url="https://jobs.lever.co/acme",
+        fetcher_type="lever",
+    )
+    outcome = await fetcher.fetch(company)
+    assert outcome.error is None
+    assert len(outcome.jobs) == 1
+    job = outcome.jobs[0]
+    assert job.workplace_type == "onsite"
+    assert job.work_type_hint == "on-site"
+    assert job.department == "Hardware"
+    assert job.team == "Robotics"
 
 
 async def test_lever_supports_eu_region_and_handles_errors() -> None:

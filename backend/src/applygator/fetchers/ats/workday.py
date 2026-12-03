@@ -18,6 +18,8 @@ from applygator.fetchers.ats._utils import (
     dedupe_locations,
     format_display_location,
     is_valid_http_url,
+    normalize_employment_type,
+    normalize_workplace_type,
     parse_utc_datetime,
 )
 from applygator.fetchers.base import BaseFetcher
@@ -187,19 +189,25 @@ def _parse_posting(
     if posted_date is None:
         posted_date = parse_workday_posted_on(item.get("postedOn"), now=now)
 
-    employment_type = (
+    raw_employment = (
         clean_text(detail_info.get("timeType")) if detail_info is not None else None
     ) or clean_text(item.get("timeType"))
+    employment_type = normalize_employment_type(raw_employment)
 
     work_type_hint = (
         clean_text(detail_info.get("remoteType")) if detail_info is not None else None
     ) or clean_text(item.get("remoteType"))
     if work_type_hint is None and any("remote" in loc.casefold() for loc in locations):
         work_type_hint = "Remote"
+    workplace_type = normalize_workplace_type(work_type_hint)
 
     department = (
         clean_text(detail_info.get("department")) if detail_info is not None else None
     )
+    if department is None and detail_info is not None:
+        raw_family = detail_info.get("jobFamily")
+        if isinstance(raw_family, str):
+            department = clean_text(raw_family)
 
     return RawJob(
         external_job_id=external_job_id,
@@ -210,6 +218,7 @@ def _parse_posting(
         locations=locations,
         department=department,
         employment_type=employment_type,
+        workplace_type=workplace_type,
         work_type_hint=work_type_hint,
         posted_date=posted_date,
     )

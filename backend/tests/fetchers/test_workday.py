@@ -127,7 +127,8 @@ async def test_workday_pagination_details_key_priority_and_graceful_fallback() -
     assert j1.title == "Senior Software Engineer, Platform & Infra"
     assert j1.locations == ["Toronto, ON", "Montreal, QC"]
     assert j1.location == "Toronto, ON; Montreal, QC"
-    assert j1.employment_type == "Full time"
+    assert j1.employment_type == "full_time"
+    assert j1.workplace_type == "hybrid"
     assert j1.work_type_hint == "Hybrid"
     assert j1.department == "Platform Engineering"
     assert j1.posted_date == datetime(2025, 3, 10, 0, 0, 0, tzinfo=UTC)
@@ -150,6 +151,7 @@ async def test_workday_pagination_details_key_priority_and_graceful_fallback() -
     # Job 3: bulletFields[0] key, Remote hint inferred from location, relative date parsed
     j3 = outcome.jobs[2]
     assert j3.external_job_id == "JR1003"
+    assert j3.workplace_type == "remote"
     assert j3.work_type_hint == "Remote"
     assert j3.posted_date is not None
 
@@ -200,7 +202,11 @@ async def test_workday_fetch_details_false_and_explicit_tenant() -> None:
     # Without details, Job 1 uses bulletFields[0] and list metadata
     assert outcome.jobs[0].external_job_id == "JR1001"
     assert outcome.jobs[0].raw_description == ""
+    assert outcome.jobs[0].employment_type is None
+    assert outcome.jobs[0].workplace_type is None
     assert outcome.jobs[0].posted_date is not None
+    # Job 3 still infers remote workplace_type from location without details
+    assert outcome.jobs[2].workplace_type == "remote"
     # Job 4 has "Posted 30+ Days Ago" -> None
     assert outcome.jobs[3].posted_date is None
 

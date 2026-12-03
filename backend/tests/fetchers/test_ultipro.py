@@ -97,7 +97,8 @@ async def test_ultipro_pagination_detail_fetch_and_invariants() -> None:
 
     _assert_schema_invariants(outcome.jobs)
 
-    # Job 1: detail HTML extracted cleanly, multi-location deduped, -05:00 -> UTC
+    # Job 1: detail HTML extracted cleanly, multi-location deduped, -05:00 -> UTC,
+    # CandidateOpportunityDetail enriches WorkType and Compensation
     j1 = outcome.jobs[0]
     assert j1.external_job_id == "11111111-aaaa-4bbb-8ccc-000000000001"
     assert (
@@ -108,8 +109,14 @@ async def test_ultipro_pagination_detail_fetch_and_invariants() -> None:
     assert j1.locations == ["Toronto, ON, CAN", "Ottawa, ON, CAN"]
     assert j1.location == "Toronto, ON, CAN; Ottawa, ON, CAN"
     assert j1.department == "Engineering"
-    assert j1.employment_type == "Full-time"
-    assert j1.work_type_hint is None
+    assert j1.employment_type == "full_time"
+    assert j1.workplace_type == "onsite"
+    assert j1.work_type_hint == "On-site"
+    assert j1.pay_min == 145000.0
+    assert j1.pay_max == 175000.0
+    assert j1.pay_currency == "CAD"
+    assert j1.pay_period == "year"
+    assert j1.pay_raw == "CA$145,000 - CA$175,000 / year"
     assert j1.posted_date == datetime(2025, 2, 18, 16, 30, 0, tzinfo=UTC)
     assert "Design resilient distributed services & cloud infrastructure." in j1.raw_description
     assert "Python & Kubernetes" in j1.raw_description
@@ -120,8 +127,11 @@ async def test_ultipro_pagination_detail_fetch_and_invariants() -> None:
 
     # Job 2: detail fetch failed -> gracefully fell back to BriefDescription, IsRemote=True
     j2 = outcome.jobs[1]
+    assert j2.workplace_type == "remote"
     assert j2.work_type_hint == "Remote"
+    assert j2.employment_type == "full_time"
     assert j2.department == "Data Science"
+    assert j2.pay_min is None
     assert j2.posted_date == datetime(2025, 2, 20, 0, 0, 0, tzinfo=UTC)
     assert "applied ML" in j2.raw_description
     assert "evaluation pipelines." in j2.raw_description
@@ -131,7 +141,8 @@ async def test_ultipro_pagination_detail_fetch_and_invariants() -> None:
     j3 = outcome.jobs[2]
     assert j3.locations == ["Montreal Office"]
     assert j3.department == "Quality Assurance"
-    assert j3.employment_type == "Part-time"
+    assert j3.employment_type == "part_time"
+    assert j3.workplace_type == "hybrid"
     assert j3.work_type_hint == "Hybrid"
     assert j3.posted_date is None
     assert j3.raw_description == "Maintain automated regression suites & CI pipelines."

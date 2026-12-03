@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,6 +64,7 @@ async def test_greenhouse_fetch_parses_fixture_and_invariants() -> None:
     assert outcome.stats.duration_ms >= 0
     assert len(outcome.jobs) == 3
 
+    # Default fetch_pay_transparency=False -> only 1 list request
     mock_client.get_json.assert_awaited_once_with(
         "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true"
     )
@@ -75,8 +77,11 @@ async def test_greenhouse_fetch_parses_fixture_and_invariants() -> None:
     assert j1.locations == ["San Francisco, CA", "New York, NY"]
     assert j1.location == "San Francisco, CA; New York, NY"
     assert j1.department == "Core Engineering"
-    assert j1.employment_type == "Full-time"
+    assert j1.employment_type == "full_time"
+    assert j1.workplace_type == "hybrid"
     assert j1.work_type_hint == "Hybrid"
+    assert j1.pay_min is None
+    assert j1.pay_max is None
     assert j1.posted_date == datetime(2025, 1, 20, 14, 0, 0, tzinfo=UTC)
     assert "&lt;" not in j1.raw_description
     assert "<div" not in j1.raw_description
@@ -88,7 +93,8 @@ async def test_greenhouse_fetch_parses_fixture_and_invariants() -> None:
     assert j2.locations == ["Remote - US"]
     assert j2.location == "Remote - US"
     assert j2.department == "Developer Experience, Platform"
-    assert j2.employment_type == "Intern"
+    assert j2.employment_type == "intern"
+    assert j2.workplace_type == "remote"
     assert j2.work_type_hint == "Remote"
     assert j2.posted_date == datetime(2025, 2, 14, 18, 45, 0, tzinfo=UTC)
 
@@ -100,8 +106,110 @@ async def test_greenhouse_fetch_parses_fixture_and_invariants() -> None:
     assert j3.location == "Seattle, WA; Austin, TX"
     assert j3.department == "Design"
     assert j3.employment_type is None
+    assert j3.workplace_type is None
     assert j3.work_type_hint is None
     assert j3.posted_date is None
+
+
+async def test_greenhouse_pay_transparency_opt_in_and_graceful_fallback() -> None:
+    payload = _load_fixture("jobs.json")
+    detail_401 = _load_fixture("job_detail_4012345001.json")
+
+    async def _fake_get_json(url: str) -> Any:
+        if url == "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true":
+            return payload
+        if url == "https://boards-api.greenhouse.io/v1/boards/acme/jobs/4012345001?pay_transparency=true":
+            return detail_401
+        if url == "https://boards-api.greenhouse.io/v1/boards/acme/jobs/4012345002?pay_transparency=true":
+            raise RuntimeError("HTTP 502 transient error")
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    mock_client = AsyncMock(spec=HttpClient)
+    mock_client.get_json = AsyncMock(side_effect=_fake_get_json)
+
+    company = CompanyConfig(
+        id="acme_gh_pay",
+        name="Acme Corp",
+        careers_url="https://boards.greenhouse.io/acme",
+        fetcher_type="greenhouse",
+        config={"board_token": "acme", "fetch_pay_transparency": True},
+    )
+
+    fetcher = GreenhouseFetcher(http_client=mock_client)
+    outcome = await fetcher.fetch(company)
+
+    assert outcome.error is None
+    assert len(outcome.jobs) == 3
+
+    # Job 1: pay_input_ranges parsed cleanly (cents -> dollars)
+    j1 = outcome.jobs[0]
+    assert j1.pay_min == 165000.0
+    assert j1.pay_max == 210000.0
+    assert j1.pay_currency == "USD"
+    assert j1.pay_period == "year"
+    assert j1.pay_raw == "$165,000 - $210,000 USD annually"
+
+    # Job 2: detail request failed -> degraded gracefully with None pay fields
+    j2 = outcome.jobs[1]
+    assert j2.pay_min is None
+    assert j2.pay_max is None
+    assert j2.pay_currency is None
+    assert j2.pay_period is None
+
+    # Job 3: no external_job_id -> skipped detail fetch cleanly
+    j3 = outcome.jobs[2]
+    assert j3.pay_min is None
+
+
+async def test_greenhouse_pay_transparency_respects_semaphore_limit() -> None:
+    jobs_list = [
+        {
+            "id": 1000 + idx,
+            "title": f"Engineer {idx}",
+            "absolute_url": f"https://boards.greenhouse.io/acme/jobs/{1000 + idx}",
+            "location": {"name": "Remote"},
+            "departments": [{"id": 1, "name": "Engineering"}],
+            "offices": [],
+            "metadata": [],
+        }
+        for idx in range(12)
+    ]
+
+    active = 0
+    max_active = 0
+
+    async def _slow_get_json(url: str) -> Any:
+        nonlocal active, max_active
+        if url.endswith("/jobs?content=true"):
+            return {"jobs": jobs_list}
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return {
+            "pay_input_ranges": [
+                {"min_cents": 10000000, "max_cents": 12000000, "currency_type": "USD"}
+            ]
+        }
+
+    mock_client = AsyncMock(spec=HttpClient)
+    mock_client.get_json = AsyncMock(side_effect=_slow_get_json)
+
+    company = CompanyConfig(
+        id="acme_gh_sem",
+        name="Acme Sem",
+        careers_url="https://boards.greenhouse.io/acme",
+        fetcher_type="greenhouse",
+        config={"board_token": "acme", "fetch_pay_transparency": True},
+    )
+
+    fetcher = GreenhouseFetcher(http_client=mock_client)
+    outcome = await fetcher.fetch(company)
+
+    assert outcome.error is None
+    assert len(outcome.jobs) == 12
+    assert 1 < max_active <= 5
+    assert all(j.pay_min == 100000.0 and j.pay_max == 120000.0 for j in outcome.jobs)
 
 
 async def test_greenhouse_resolves_token_from_careers_url_and_embed_url() -> None:

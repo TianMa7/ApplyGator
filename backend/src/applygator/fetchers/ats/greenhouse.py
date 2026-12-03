@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -15,12 +16,18 @@ from applygator.fetchers.ats._utils import (
     dedupe_locations,
     format_display_location,
     is_valid_http_url,
+    normalize_currency,
+    normalize_employment_type,
+    normalize_pay_period,
+    normalize_workplace_type,
+    parse_float,
     parse_utc_datetime,
 )
 from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
 
 _API_BASE = "https://boards-api.greenhouse.io/v1/boards"
+_PAY_TRANSPARENCY_CONCURRENCY = 5
 
 _EMPLOYMENT_META_KEYS = frozenset(
     {"employment type", "job type", "commitment", "position type", "time type"}
@@ -28,6 +35,7 @@ _EMPLOYMENT_META_KEYS = frozenset(
 _WORK_TYPE_META_KEYS = frozenset(
     {"workplace type", "work type", "location type", "work arrangement", "remote status"}
 )
+_TEAM_META_KEYS = frozenset({"team", "sub-team", "subteam", "group"})
 
 
 def _resolve_board_token(company: CompanyConfig) -> str | None:
@@ -106,7 +114,54 @@ def _extract_locations(item: dict[str, Any]) -> tuple[list[str], str | None]:
     return locations, display
 
 
-def _parse_job(item: dict[str, Any], board_token: str) -> RawJob | None:
+def _parse_pay_ranges(
+    payload: dict[str, Any] | None,
+) -> tuple[float | None, float | None, str | None, str | None, str | None]:
+    """Extract (pay_min, pay_max, pay_currency, pay_period, pay_raw) from pay_input_ranges."""
+    if not isinstance(payload, dict):
+        return None, None, None, None, None
+
+    ranges = payload.get("pay_input_ranges")
+    if not isinstance(ranges, list) or not ranges:
+        return None, None, None, None, None
+
+    range_dicts = [entry for entry in ranges if isinstance(entry, dict)]
+    if not range_dicts:
+        return None, None, None, None, None
+
+    selected = next(
+        (
+            entry
+            for entry in range_dicts
+            if parse_float(entry.get("min_cents")) is not None
+            or parse_float(entry.get("max_cents")) is not None
+        ),
+        range_dicts[0],
+    )
+
+    min_cents = parse_float(selected.get("min_cents"))
+    max_cents = parse_float(selected.get("max_cents"))
+    pay_min = round(min_cents / 100.0, 2) if min_cents is not None else None
+    pay_max = round(max_cents / 100.0, 2) if max_cents is not None else None
+    pay_currency = normalize_currency(selected.get("currency_type"))
+
+    pay_period = normalize_pay_period(selected.get("interval"))
+    if pay_period is None:
+        for hint_key in ("title", "blurb"):
+            inferred = normalize_pay_period(selected.get(hint_key))
+            if inferred is not None:
+                pay_period = inferred
+                break
+
+    pay_raw = clean_text(selected.get("blurb")) or clean_text(selected.get("title"))
+    return pay_min, pay_max, pay_currency, pay_period, pay_raw
+
+
+def _parse_job(
+    item: dict[str, Any],
+    board_token: str,
+    detail_payload: dict[str, Any] | None = None,
+) -> RawJob | None:
     """Convert a single Greenhouse API job payload into a RawJob."""
     title = clean_text(item.get("title"))
     if not title:
@@ -135,8 +190,9 @@ def _parse_job(item: dict[str, Any], board_token: str) -> RawJob | None:
         if dept_names:
             department = ", ".join(dept_names)
 
-    employment_type: str | None = None
+    raw_employment: str | None = None
     work_type_hint: str | None = None
+    team: str | None = None
     metadata = item.get("metadata")
     if isinstance(metadata, list):
         for entry in metadata:
@@ -149,10 +205,19 @@ def _parse_job(item: dict[str, Any], board_token: str) -> RawJob | None:
             val = _extract_metadata_value(entry.get("value"))
             if not val:
                 continue
-            if employment_type is None and key in _EMPLOYMENT_META_KEYS:
-                employment_type = val
+            if raw_employment is None and key in _EMPLOYMENT_META_KEYS:
+                raw_employment = val
             elif work_type_hint is None and key in _WORK_TYPE_META_KEYS:
                 work_type_hint = val
+            elif team is None and key in _TEAM_META_KEYS:
+                team = val
+
+    employment_type = normalize_employment_type(raw_employment)
+    workplace_type = normalize_workplace_type(work_type_hint)
+
+    pay_min, pay_max, pay_currency, pay_period, pay_raw = _parse_pay_ranges(
+        detail_payload if detail_payload is not None else item
+    )
 
     posted_date = parse_utc_datetime(item.get("first_published")) or parse_utc_datetime(
         item.get("updated_at")
@@ -166,8 +231,15 @@ def _parse_job(item: dict[str, Any], board_token: str) -> RawJob | None:
         location=location,
         locations=locations,
         department=department,
+        team=team,
         employment_type=employment_type,
+        workplace_type=workplace_type,
         work_type_hint=work_type_hint,
+        pay_min=pay_min,
+        pay_max=pay_max,
+        pay_currency=pay_currency,
+        pay_period=pay_period,
+        pay_raw=pay_raw,
         posted_date=posted_date,
     )
 
@@ -178,6 +250,40 @@ class GreenhouseFetcher(BaseFetcher):
 
     def __init__(self, http_client: HttpClient | None = None) -> None:
         self._http_client = http_client
+
+    async def _fetch_pay_transparency_details(
+        self,
+        client: HttpClient,
+        board_token: str,
+        raw_items: list[dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch per-job pay transparency details bounded by a semaphore."""
+        semaphore = asyncio.Semaphore(_PAY_TRANSPARENCY_CONCURRENCY)
+        details: dict[str, dict[str, Any]] = {}
+
+        async def _fetch_one(job_id: str) -> None:
+            detail_url = f"{_API_BASE}/{board_token}/jobs/{job_id}?pay_transparency=true"
+            async with semaphore:
+                try:
+                    response = await client.get_json(detail_url)
+                except Exception:
+                    return
+            if isinstance(response, dict):
+                details[job_id] = response
+
+        unique_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for item in raw_items:
+            raw_id = item.get("id")
+            if raw_id is None:
+                continue
+            job_id = str(raw_id).strip()
+            if job_id and job_id not in seen_ids:
+                seen_ids.add(job_id)
+                unique_ids.append(job_id)
+
+        await asyncio.gather(*(_fetch_one(job_id) for job_id in unique_ids))
+        return details
 
     async def fetch(self, company: CompanyConfig) -> FetchOutcome:
         started = time.perf_counter()
@@ -192,23 +298,50 @@ class GreenhouseFetcher(BaseFetcher):
                 error="Missing Greenhouse board_token in company config or careers_url",
             )
 
+        fetch_pay_transparency = bool(company.config.get("fetch_pay_transparency", False))
         url = f"{_API_BASE}/{board_token}/jobs?content=true"
         try:
             if self._http_client is not None:
                 payload = await self._http_client.get_json(url)
+                pages_fetched = 1
+                if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+                    raise ValueError(
+                        "Unexpected Greenhouse API response shape: missing 'jobs' list"
+                    )
+                raw_items = [item for item in payload["jobs"] if isinstance(item, dict)]
+                detail_map = (
+                    await self._fetch_pay_transparency_details(
+                        self._http_client, board_token, raw_items
+                    )
+                    if fetch_pay_transparency and raw_items
+                    else {}
+                )
             else:
                 async with HttpClient() as client:
                     payload = await client.get_json(url)
-            pages_fetched = 1
-
-            if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
-                raise ValueError("Unexpected Greenhouse API response shape: missing 'jobs' list")
+                    pages_fetched = 1
+                    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+                        raise ValueError(
+                            "Unexpected Greenhouse API response shape: missing 'jobs' list"
+                        )
+                    raw_items = [item for item in payload["jobs"] if isinstance(item, dict)]
+                    detail_map = (
+                        await self._fetch_pay_transparency_details(
+                            client, board_token, raw_items
+                        )
+                        if fetch_pay_transparency and raw_items
+                        else {}
+                    )
 
             jobs: list[RawJob] = []
-            for item in payload["jobs"]:
-                if not isinstance(item, dict):
-                    continue
-                parsed = _parse_job(item, board_token)
+            for item in raw_items:
+                raw_id = item.get("id")
+                job_id = str(raw_id).strip() if raw_id is not None else ""
+                parsed = _parse_job(
+                    item,
+                    board_token,
+                    detail_payload=detail_map.get(job_id),
+                )
                 if parsed is not None:
                     jobs.append(parsed)
 
