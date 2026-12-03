@@ -2,11 +2,11 @@
 
 All notable changes to ApplyGator are documented in this file.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-03
 
 ### Added
 - **Structured ATS Metadata Capture:** Upgraded all 5 ATS adapters (`greenhouse`, `lever`, `ashby`, `ultipro`, `workday`) to capture structured `department`, `team`, `employment_type`, `workplace_type`, and compensation (`pay_min`, `pay_max`, `pay_currency`, `pay_period`, `pay_raw`) fields onto `RawJob`.
-- **Idempotent SQLite Schema Migration & Closed-Job Expiry:** Added automatic startup migration (`migrate_sqlite_schema`) upgrading existing `v1.1.0` databases in place with zero data loss, plus `is_active` / `missed_sync_count` freshness tracking (2 consecutive clean misses flip `is_active` to `false` while preserving `Saved` and `Applied` user state) and `size_tier` (`1-50`, `51-200`, `201-1000`, `1000+`) on company configs.
+- **Idempotent SQLite Schema Migration & Closed-Job Expiry:** Added automatic startup migration (`migrate_sqlite_schema`) upgrading existing `v1.1.0` databases in place with zero data loss, plus `is_active` / `missed_sync_count` freshness tracking (`missed_sync_count >= 2` flips `is_active` to `false` while preserving `Saved` and `Applied` user state) and static company `size_tier` (`1-50`, `51-200`, `201-1000`, `1000+`) configuration.
 - **Optional `DecisionEnricher` (`gemini-decision-1`) & Hybrid 3-Stage Pipeline:** Added optional `decision` extra (`google-genai>=3.2.0`), lazy-imported `DecisionEnricher` with calibrated internship/term/duration/discipline/workplace thresholds, upgraded deterministic regex extraction (2027 terms, 4/8/12/16-month durations, pay ranges), and selective Stage 2B generative AI escalation with full fallback when unconfigured.
 - **Multi-Facet API Filters & `dev re-enrich` CLI:** Extended `GET /api/v1/jobs` with `is_active`, `include_expired`, `is_internship`, `min_internship_probability`, `terms`, `duration_months`, `disciplines`, `workplace_types`, `pay_min`, `pay_period`, and `size_tiers` filters; exposed `size_tier` on `GET /api/v1/companies`; and added `applygator dev re-enrich` for safe in-place backfills.
 - **React Multi-Facet Filter Bar, Metadata Badges & Saved Filter Presets:** Regenerated the OpenAPI TypeScript client, added scannable internship/term/duration/discipline/workplace/pay/size-tier/expired badges on job cards and the detail drawer, added multi-select filter chips and status/internship/pay controls, and added `localStorage`-backed **Saved Filter Presets** (`applygator.filterPresets.v1`).
