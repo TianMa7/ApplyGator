@@ -6,7 +6,7 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 
 | ID | Item | Area | Status | Priority |
 | :--- | :--- | :--- | :--- | :--- |
-| `OI-001` | Docker CI/CD workflow (local/scalable) | Infra / DevOps | Open | Medium |
+| `OI-001` | Docker CI/CD workflow (local/scalable) | Infra / DevOps | Done | Medium |
 | `OI-002` | Remove legacy features (including deprecating `role`) | Cleanup / Tech Debt | Done | Medium |
 | `OI-003` | Smart filters: Combine 4 months + term & add Rolling internships | Enrichment / Filtering | Done | Medium |
 | `OI-004` | Stage 1 pre-gate before `DecisionEnricher` (skip obvious non-internships) | Enrichment / Cost | Open | Medium |
@@ -15,14 +15,6 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 ---
 
 ## Open
-
-### `OI-001` — Docker CI/CD workflow (local/scalable)
-- **Area:** Infra / DevOps
-- **Status:** Open
-- **Goal:** Establish a repeatable Docker build, test, and deployment workflow that works cleanly for local self-hosting and scales cleanly to CI/CD pipelines (e.g., automated image builds, tagging, caching, and registry publishing for `:slim` and `:full` targets).
-- **Notes / Scope:**
-  - Local workflow: fast, reproducible builds and updates via `docker/Dockerfile` and `docker/docker-compose.yml`.
-  - Scalable CI/CD: automated lint/typecheck/test gates, multi-target (`slim` / `full`) image builds with layer caching, and versioned image publishing.
 
 ### `OI-004` — Stage 1 pre-gate before `DecisionEnricher`
 - **Area:** Enrichment / Cost
@@ -49,6 +41,14 @@ _None yet._
 ---
 
 ## Done
+
+### `OI-001` — Docker CI/CD workflow (local/scalable)
+- **Area:** Infra / DevOps
+- **Status:** Done
+- **Summary:**
+  - Simplified `docker/Dockerfile` to a single full-only `runtime` image (Playwright + Chromium included) with BuildKit cache mounts (`npm` and `uv`), pinned `uv` image (`0.13.12`), optimal Chromium layer caching before app source copies, and standard OCI labels.
+  - Updated `docker/docker-compose.yml` to support both pulling prebuilt GHCR images (`ghcr.io/tianma7/applygator:latest`) and local builds (`--build`), and added `docker/docker-bake.hcl` for consistent Buildx builds.
+  - Added `.github/workflows/ci.yml` (backend `ruff`/`mypy`/`pytest` + frontend OpenAPI drift check, `typecheck`, and `build`) and `.github/workflows/docker.yml` (`linux/amd64` BuildKit build with GHA layer cache, live container smoke test for `/api/v1/health`, SPA `/`, and Playwright Chromium launch, plus GHCR publishing on `main` and `v*` tags).
 
 ### `OI-002` — Remove legacy features & enforce fail-fast `DecisionEnricher`
 - **Area:** Cleanup / Tech Debt

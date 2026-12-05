@@ -1,4 +1,5 @@
 .git
+.github/
 .gitignore
 .gitattributes
 .venv
@@ -18,6 +19,7 @@ frontend/dist/
 frontend/openapi.json
 backend/tests/
 docker/docker-compose.yml
+docker/docker-bake.hcl
 **/__pycache__/
 **/*.py[cod]
 .pytest_cache/

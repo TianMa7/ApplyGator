@@ -35,25 +35,27 @@ APPLYGATOR_PORT=8000
 
 ### 2. Start the container
 
-**Default `:slim` build** (recommended when using `greenhouse`, `lever`, `ashby`, `ultipro`, and `workday` only):
+ApplyGator ships a single full-featured Docker image (`linux/amd64`) with Playwright + Chromium included out of the box.
+
+**Pull the prebuilt private GHCR image (recommended):**
+
+The `ghcr.io/tianma7/applygator` package is **private** on GitHub Container Registry. Log in once with a GitHub Personal Access Token (`read:packages` scope) before pulling:
 
 ```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u TianMa7 --password-stdin
+docker compose -f docker/docker-compose.yml pull
 docker compose -f docker/docker-compose.yml up -d
 ```
 
-**`:full` Playwright build** (required if any enabled company uses `fetcher_type: custom_browser`):
+**Or build locally from source:**
 
 ```bash
-BUILD_TARGET=full docker compose -f docker/docker-compose.yml up -d --build
+docker compose -f docker/docker-compose.yml up -d --build
 ```
 
-> On Windows PowerShell:
-> ```powershell
-> $env:BUILD_TARGET = "full"
-> docker compose -f docker/docker-compose.yml up -d --build
-> ```
+> You can also build with Buildx Bake (`docker buildx bake -f docker/docker-bake.hcl local`) or pin a specific version tag via `APPLYGATOR_IMAGE=ghcr.io/tianma7/applygator:1.2.0`.
 
-`docker/docker-compose.yml` configures `shm_size: "1gb"` for headless Chromium stability in `:full` builds, persists SQLite WAL files via `./data:/app/data`, and mounts `./config:/app/config:ro` read-only.
+`docker/docker-compose.yml` configures `shm_size: "1gb"` for headless Chromium stability, persists SQLite WAL files via `./data:/app/data`, and mounts `./config:/app/config:ro` read-only.
 
 ### 3. Open the dashboard
 
