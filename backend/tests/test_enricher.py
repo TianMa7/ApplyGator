@@ -495,6 +495,7 @@ def _make_decision_response(
     term_winter_2027: float = 0.0,
     term_summer_2027: float = 0.0,
     term_fall_2027: float = 0.0,
+    term_rolling: float = 0.0,
     dur_4m: float = 0.0,
     dur_8m: float = 0.0,
     dur_12m: float = 0.0,
@@ -516,6 +517,7 @@ def _make_decision_response(
             {"id": "term_winter_2027", "probability": term_winter_2027},
             {"id": "term_summer_2027", "probability": term_summer_2027},
             {"id": "term_fall_2027", "probability": term_fall_2027},
+            {"id": "term_rolling", "probability": term_rolling},
             {"id": "dur_4m", "probability": dur_4m},
             {"id": "dur_8m", "probability": dur_8m},
             {"id": "dur_12m", "probability": dur_12m},
@@ -539,8 +541,9 @@ def _make_decision_response(
 
 def test_decision_questions_and_document_builder() -> None:
     keys = [q.key for q in APPLYGATOR_QUESTIONS]
-    assert len(keys) == 17
+    assert len(keys) == 18
     assert "is_internship" in keys
+    assert "term_rolling" in keys
     assert "workplace_type" in keys
     assert "mentions_pay" in keys
     assert "mentions_specific_dates" in keys
@@ -1024,7 +1027,7 @@ async def test_decision_enricher_google_genai_create_api() -> None:
     assert call["model"] == "gemini-decision-1"
     assert "Robotics Engineering Student - Winter 2027" in call["input"]
     assert isinstance(call["questions"], dict)
-    assert len(call["questions"]) == 17
+    assert len(call["questions"]) == 18
     assert call["questions"]["is_internship"]["type"] == "noul"
     assert "instructions" in call["questions"]["is_internship"]
     assert call["questions"]["workplace_type"]["type"] == "choice"
@@ -1128,6 +1131,100 @@ async def test_enrichers_invoke_rpm_rate_limiter(repo_and_engine) -> None:
     await ai_enricher.enrich_batch(jobs, partial)
     await ai_enricher.enrich_batch(jobs, partial)
     assert ai_sleeps == [pytest.approx(3.0)]
+
+
+async def test_decision_enricher_rolling_and_seasonal_4m_inference() -> None:
+    # 1. Fixed seasonal internship with no explicit duration -> infers [4]
+    seasonal_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.92,
+            term_summer_2027=0.88,
+            dur_4m=0.25,
+        )
+    )
+    res_seasonal = await DecisionEnricher(client=seasonal_client).evaluate(
+        title="Summer 2027 Software Intern",
+        raw_description="Join our robotics team in Summer 2027.",
+    )
+    assert res_seasonal is not None
+    assert res_seasonal.terms == ["Summer 2027"]
+    assert res_seasonal.duration_months == [4]
+
+    # 2. Fixed seasonal 12-month co-op -> keeps [12], does NOT add 4
+    coop_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.95,
+            term_summer_2027=0.85,
+            dur_4m=0.10,
+            dur_12m=0.91,
+        )
+    )
+    res_coop = await DecisionEnricher(client=coop_client).evaluate(
+        title="12-Month Co-op starting Summer 2027",
+        raw_description="Requires a 12-month commitment.",
+    )
+    assert res_coop is not None
+    assert res_coop.terms == ["Summer 2027"]
+    assert res_coop.duration_months == [12]
+
+    # 3. Rolling-only internship -> tags Rolling, does NOT auto-infer 4m
+    rolling_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.89,
+            term_rolling=0.86,
+            dur_4m=0.20,
+        )
+    )
+    res_rolling = await DecisionEnricher(client=rolling_client).evaluate(
+        title="Software Engineering Intern (Year-Round)",
+        raw_description="Applications accepted on a rolling basis.",
+    )
+    assert res_rolling is not None
+    assert res_rolling.terms == ["Rolling"]
+    assert res_rolling.duration_months == []
+
+
+async def test_pipeline_decision_enricher_authoritative_over_stage1_regex(
+    repo_and_engine,
+) -> None:
+    repo, _ = repo_and_engine
+    await repo.sync_fetch_outcome(
+        company_id="acme",
+        outcome=FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="noisy-ft-1",
+                    title="Senior Robotics Engineer",
+                    canonical_url="https://acme.example.com/jobs/noisy-ft-1",
+                    raw_description=(
+                        "Requires 12 months of C++ experience. "
+                        "Shipping our Summer 2027 flagship robot."
+                    ),
+                )
+            ]
+        ),
+        started_at=datetime(2026, 12, 5, 0, 0, tzinfo=UTC),
+    )
+
+    # DecisionEnricher says NOT an internship, no terms, no durations
+    decision_client = _FakeGenAIClient(
+        response=_make_decision_response(is_internship=0.04)
+    )
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=DecisionEnricher(client=decision_client),
+    )
+    processed = await pipeline.run()
+    assert processed == 1
+
+    page = await repo.list_jobs()
+    assert len(page.items) == 1
+    job = page.items[0]
+    assert job.is_internship is False
+    assert job.internship_terms == []
+    assert job.duration_months == []
+
 
 
 

@@ -7,8 +7,9 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 | ID | Item | Area | Status | Priority |
 | :--- | :--- | :--- | :--- | :--- |
 | `OI-001` | Docker CI/CD workflow (local/scalable) | Infra / DevOps | Open | Medium |
-| `OI-002` | Remove legacy features | Cleanup / Tech Debt | Open | Medium |
-| `OI-003` | Smart filters: Combine 4 months + term for better matching | Enrichment / Filtering | Open | Medium |
+| `OI-002` | Remove legacy features (including deprecating `role`) | Cleanup / Tech Debt | Open | Medium |
+| `OI-003` | Smart filters: Combine 4 months + term & add Rolling internships | Enrichment / Filtering | Done | Medium |
+| `OI-004` | Stage 1 pre-gate before `DecisionEnricher` (skip obvious non-internships) | Enrichment / Cost | Open | Medium |
 
 ---
 
@@ -27,16 +28,18 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 - **Status:** Open
 - **Goal:** Audit and remove deprecated or superseded legacy code paths, filters, config options, and UI elements left over from earlier versions.
 - **Notes / Scope:**
-  - Identify legacy backend fields, routes, enrichment fallbacks, and frontend components that are no longer needed after the v1.2.0 multi-facet & hybrid enrichment upgrades.
+  - **Fail-fast `DecisionEnricher` & remove fallback code:** Require `DecisionEnricher` / `google-genai` directly rather than silently degrading to Stage 1 regex or legacy `AIEnricher` fallback; raise a direct error if `DecisionEnricher` or `google-genai` cannot run, and remove all fallback code paths designed for keyless/degraded operation.
+  - **Fully deprecate `role`** (superseded by `disciplines` from `DecisionEnricher`) across enrichment, API filters/responses, and frontend cards/drawer/filters.
+  - Identify other legacy backend fields (`duration` string, `work_type`, `position_type`), routes, and frontend components that are no longer needed after the v1.2.0 multi-facet & hybrid enrichment upgrades.
   - Ensure database migrations, OpenAPI schema, and offline tests stay green after removal.
 
-### `OI-003` — Smart filters: Combine 4 months + term for better matching
-- **Area:** Enrichment / Filtering
+### `OI-004` — Stage 1 pre-gate before `DecisionEnricher`
+- **Area:** Enrichment / Cost
 - **Status:** Open
-- **Goal:** Improve job matching by combining 4-month duration signals with academic term signals (e.g., Summer / Fall / Winter) rather than treating them as strictly independent filters.
+- **Goal:** Avoid sending obvious global non-internship roles at multinational companies (e.g., Senior/Staff/Director/Manager postings with zero intern/co-op/student/campus signals) to `DecisionEnricher`, reducing API usage and `decision_rpm` pressure while preserving high recall for internships.
 - **Notes / Scope:**
-  - Many standard seasonal internships (e.g., "Summer 2027 Intern") imply a 4-month term without explicitly writing "4 months" in the posting, while co-op postings may specify duration and/or term differently.
-  - Combine 4-month duration and term matching in enrichment and/or server-side `/api/v1/jobs` filtering so relevant 4-month seasonal roles aren't missed when filtering by both.
+  - Add a high-recall Stage 1 pre-gate that only fast-skips Stage 2A when title + department contain zero student/intern/co-op/campus signals and clearly indicate a senior/permanent role (and ATS `employment_type` is not `intern`).
+  - Route all ambiguous, student, co-op, or ATS-intern postings to `DecisionEnricher` as usual.
 
 ---
 
@@ -48,4 +51,11 @@ _None yet._
 
 ## Done
 
-_Move completed items here with a link to the commit or release in [`CHANGELOG.md`](CHANGELOG.md)._
+### `OI-003` — Smart filters: Combine 4 months + term & add Rolling internships
+- **Area:** Enrichment / Filtering
+- **Status:** Done
+- **Summary:**
+  - Added `term_rolling` (`"Rolling"`) as a core decision in `DecisionEnricher` alongside the 2027 terms.
+  - Made `dur_4m` term-aware in `DecisionEnricher` (plus fixed-term seasonal → `4m` inference when no longer duration is detected, without auto-inferring `4m` for `Rolling`-only postings).
+  - Made `DecisionEnricher` authoritative for `terms` and `duration_months` in `EnrichmentPipeline` so Stage 1 regex false positives cannot pollute decision results.
+  - Updated the frontend filter bar and detail drawer (`Start Term` + `Rolling` chip alongside `Winter 2027`, `Summer 2027`, `Fall 2027`).

@@ -67,8 +67,8 @@ def _merge_decision_fields(base: EnrichedFields, decision: DecisionResult) -> En
         location=base.location,
         is_internship=decision.is_internship,
         internship_probability=decision.internship_probability,
-        internship_terms=list(dict.fromkeys([*base.internship_terms, *decision.terms])),
-        duration_months=sorted(set(base.duration_months) | set(decision.duration_months)),
+        internship_terms=list(decision.terms),
+        duration_months=sorted(set(decision.duration_months)),
         disciplines=list(decision.disciplines),
         pay_min=base.pay_min,
         pay_max=base.pay_max,
@@ -191,20 +191,17 @@ class EnrichmentPipeline:
 
                 job_decision = self._last_decisions.get(job.id)
                 job_det = self._last_deterministic[job.id]
-                combined_terms = list(
-                    dict.fromkeys(
-                        [
-                            *job_det.terms,
-                            *(job_decision.terms if job_decision is not None else []),
-                            *job_fields.internship_terms,
-                        ]
+                if job_decision is not None:
+                    # DecisionEnricher is authoritative for terms & durations when active
+                    combined_terms = list(dict.fromkeys(job_decision.terms))
+                    combined_durations = sorted(set(job_decision.duration_months))
+                else:
+                    combined_terms = list(
+                        dict.fromkeys([*job_det.terms, *job_fields.internship_terms])
                     )
-                )
-                combined_durations = sorted(
-                    set(job_det.duration_months)
-                    | set(job_decision.duration_months if job_decision is not None else [])
-                    | set(job_fields.duration_months)
-                )
+                    combined_durations = sorted(
+                        set(job_det.duration_months) | set(job_fields.duration_months)
+                    )
                 combined_disciplines = (
                     list(job_decision.disciplines)
                     if job_decision is not None

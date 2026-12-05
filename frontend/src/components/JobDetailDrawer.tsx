@@ -240,7 +240,7 @@ export function JobDetailDrawer({
                   <dd>{job.department ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt>Terms</dt>
+                  <dt>Start Term</dt>
                   <dd>
                     {job.internship_terms && job.internship_terms.length > 0
                       ? job.internship_terms.join(", ")

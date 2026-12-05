@@ -35,7 +35,12 @@ export const COMPANY_STATE_OPTIONS: Array<{ value: JobCompanyState; label: strin
   { value: "expired", label: "Expired" },
 ];
 
-export const TERM_OPTIONS: readonly string[] = ["Winter 2027", "Summer 2027", "Fall 2027"];
+export const TERM_OPTIONS: readonly string[] = [
+  "Winter 2027",
+  "Summer 2027",
+  "Fall 2027",
+  "Rolling",
+];
 
 export const DURATION_MONTH_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 4, label: "4m" },

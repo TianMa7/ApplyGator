@@ -64,7 +64,7 @@ class DecisionQuestion:
         }
 
 
-# 17 atomic calibrated questions covering internship classification, 2027 terms,
+# 18 atomic calibrated questions covering internship classification, 2027/rolling terms,
 # co-op durations, engineering disciplines, workplace mode, and generative escalation signals.
 APPLYGATOR_QUESTIONS: tuple[DecisionQuestion, ...] = (
     DecisionQuestion(
@@ -91,9 +91,22 @@ APPLYGATOR_QUESTIONS: tuple[DecisionQuestion, ...] = (
         question="Does this posting apply to the Fall 2027 (Sep-Dec 2027) term?",
     ),
     DecisionQuestion(
+        key="term_rolling",
+        question_type="noul",
+        question=(
+            "Does this posting accept rolling, year-round, or flexible-start "
+            "internship/co-op applications (rather than only a single fixed academic term)?"
+        ),
+    ),
+    DecisionQuestion(
         key="dur_4m",
         question_type="noul",
-        question="Does this posting support a 4-month (or ~12-16 week) duration?",
+        question=(
+            "Does this posting support a 4-month (or ~10-16 week / single academic term) "
+            "duration? Answer yes for standard single-term seasonal internships "
+            "(e.g., Winter, Summer, or Fall internships) unless the posting requires "
+            "a longer 8-, 12-, or 16-month commitment."
+        ),
     ),
     DecisionQuestion(
         key="dur_8m",
@@ -167,6 +180,11 @@ _TERM_KEY_MAP: tuple[tuple[str, str], ...] = (
     ("term_winter_2027", "Winter 2027"),
     ("term_summer_2027", "Summer 2027"),
     ("term_fall_2027", "Fall 2027"),
+    ("term_rolling", "Rolling"),
+)
+
+_FIXED_SEASONAL_TERMS: frozenset[str] = frozenset(
+    {"Winter 2027", "Summer 2027", "Fall 2027"}
 )
 
 _DURATION_KEY_MAP: tuple[tuple[str, int], ...] = (
@@ -486,12 +504,19 @@ class DecisionEnricher:
             if raw_probs.get(key, 0.0) >= TERM_THRESHOLD
         ]
 
-        # 3. Multi-label durations (>= 0.50)
+        # 3. Multi-label durations (>= 0.50); infer 4m for single-term seasonal internships
+        #    when no explicit duration hit threshold (do not infer for Rolling-only postings)
         duration_months = [
             months
             for key, months in _DURATION_KEY_MAP
             if raw_probs.get(key, 0.0) >= DURATION_THRESHOLD
         ]
+        if (
+            is_internship
+            and not duration_months
+            and any(t in _FIXED_SEASONAL_TERMS for t in terms)
+        ):
+            duration_months = [4]
 
         # 4. Multi-label disciplines (>= 0.45)
         disciplines = [

@@ -419,7 +419,7 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
         {/* Multi-Select Chip Rows */}
         <div className="chip-facets-grid">
           <div className="facet-group">
-            <span className="facet-label">Terms</span>
+            <span className="facet-label">Start Term</span>
             <div className="chip-group">
               {TERM_OPTIONS.map((term) => {
                 const active = filters.terms.includes(term);
