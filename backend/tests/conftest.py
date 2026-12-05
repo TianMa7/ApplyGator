@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -14,6 +15,21 @@ from applygator.core.storage import (
     init_db,
 )
 from httpx import ASGITransport, AsyncClient
+
+
+@pytest.fixture(autouse=True)
+def _isolate_local_env_and_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Prevent offline pytest runs from reading local .env or config/settings.yaml."""
+    monkeypatch.setitem(AppSettings.model_config, "env_file", None)
+    monkeypatch.setenv(
+        "APPLYGATOR_SETTINGS_CONFIG_PATH",
+        str(tmp_path / "nonexistent_settings.yaml"),
+    )
+    for key in list(os.environ):
+        if key.startswith("APPLYGATOR_") and key != "APPLYGATOR_SETTINGS_CONFIG_PATH":
+            monkeypatch.delenv(key, raising=False)
 
 
 @pytest.fixture
