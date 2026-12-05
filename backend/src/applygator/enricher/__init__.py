@@ -9,8 +9,10 @@ from applygator.enricher.decision import (
 )
 from applygator.enricher.pipeline import EnrichmentPipeline
 from applygator.enricher.rules import (
+    STAGE1_PREGATE_MODEL_VERSION,
     DeterministicExtraction,
     extract_deterministic_details,
+    should_skip_decision_pregate,
 )
 
 __all__ = [
@@ -21,5 +23,7 @@ __all__ = [
     "DecisionResult",
     "DeterministicExtraction",
     "EnrichmentPipeline",
+    "STAGE1_PREGATE_MODEL_VERSION",
     "extract_deterministic_details",
+    "should_skip_decision_pregate",
 ]
