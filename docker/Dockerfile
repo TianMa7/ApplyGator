@@ -22,11 +22,11 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 # Install locked third-party dependencies first for better layer caching
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project --extra decision
 
 # Copy application source and install the applygator package non-editably
 COPY backend/src/ ./backend/src/
-RUN uv sync --frozen --no-dev --no-editable
+RUN uv sync --frozen --no-dev --no-editable --extra decision
 
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 COPY config/ ./config/
@@ -55,7 +55,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH="/ms-playwright"
 
 RUN DEBIAN_FRONTEND=noninteractive apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 \
-    && uv sync --frozen --no-dev --no-editable --extra browser \
+    && uv sync --frozen --no-dev --no-editable --extra decision --extra browser \
     && DEBIAN_FRONTEND=noninteractive playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
     && chown -R appuser:appuser /app /ms-playwright
