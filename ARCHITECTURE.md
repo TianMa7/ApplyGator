@@ -57,7 +57,7 @@ Self-hosted, single-user job board aggregator that monitors company career pages
 | **Scheduling** | `APScheduler` (`>=3.11,<4`) + `asyncio` lock | Single Uvicorn worker; `max_instances=1`, `coalesce=True`. |
 | **Enrichment** | `google-genai` (`gemini-decision-1`) + optional OpenAI-compatible Stage 2B | Core dependency (`google-genai>=3.2.0`), fail-fast Stage 2A decisions, monotonic-clock RPM rate limiting (`decision_rpm` / `ai_rpm`). |
 | **API & UI** | FastAPI (`/api/v1`) + React (Vite, TypeScript) | TypeScript SDK auto-generated from `/openapi.json` via `@hey-api/openapi-ts`. |
-| **Docker** | Single multi-stage `Dockerfile` (`--target slim` & `--target full`) | Node builds static SPA and is discarded; FastAPI serves static assets. `:full` adds Playwright/Crawl4AI (`shm_size: 1gb`). |
+| **Docker** | Single multi-stage `Dockerfile` (`runtime` full image with Playwright Chromium) | Node builds static SPA and is discarded; FastAPI serves static assets alongside Playwright Chromium (`shm_size: 1gb`). Published to GHCR (`linux/amd64`) via GitHub Actions. |
 
 ## 6. Repository Layout
 

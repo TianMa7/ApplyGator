@@ -1,10 +1,17 @@
 services:
   applygator:
+    # Pull prebuilt private GHCR image (requires `docker login ghcr.io` with `read:packages` PAT)
+    # via `docker compose -f docker/docker-compose.yml pull`,
+    # or build locally with `docker compose -f docker/docker-compose.yml up -d --build`
+    image: ${APPLYGATOR_IMAGE:-ghcr.io/tianma7/applygator:latest}
     build:
       context: ..
       dockerfile: docker/Dockerfile
-      target: ${BUILD_TARGET:-slim} # Set BUILD_TARGET=full for Playwright browser support
-    image: applygator:${BUILD_TARGET:-slim}
+      target: runtime
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+        VCS_REF: ${VCS_REF:-local}
+        BUILD_DATE: ${BUILD_DATE:-unknown}
     ports:
       - "${APPLYGATOR_PORT:-8000}:8000"
     volumes:
