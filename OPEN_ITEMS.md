@@ -9,8 +9,9 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 | `OI-001` | Docker CI/CD workflow (local/scalable) | Infra / DevOps | Open | Medium |
 | `OI-002` | Remove legacy features (including deprecating `role`) | Cleanup / Tech Debt | Done | Medium |
 | `OI-003` | Smart filters: Combine 4 months + term & add Rolling internships | Enrichment / Filtering | Done | Medium |
-| `OI-004` | Stage 1 pre-gate before `DecisionEnricher` (skip obvious non-internships) | Enrichment / Cost | Open | Medium |
-| `OI-005` | Core decisions & filters: Country (`CA`/`US`/`Other`) and US Citizen required | Enrichment / API / UI | Open | Medium |
+| `OI-004` | Stage 1 pre-gate before `DecisionEnricher` (skip obvious non-internships) | Enrichment / Cost | Done | Medium |
+| `OI-005` | Core decisions & filters: Country (`CA`/`US`/`Other`) and US Citizen required | Enrichment / API / UI | Done | Medium |
+| `OI-006` | Config & CLI toggle for Stage 1 pre-gate (`decision_pregate_enabled`) | Enrichment / Config | Open | Low |
 
 ---
 
@@ -24,21 +25,13 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
   - Local workflow: fast, reproducible builds and updates via `docker/Dockerfile` and `docker/docker-compose.yml`.
   - Scalable CI/CD: automated lint/typecheck/test gates, multi-target (`slim` / `full`) image builds with layer caching, and versioned image publishing.
 
-### `OI-004` — Stage 1 pre-gate before `DecisionEnricher`
-- **Area:** Enrichment / Cost
+### `OI-006` — Config & CLI toggle for Stage 1 pre-gate (`decision_pregate_enabled`)
+- **Area:** Enrichment / Config
 - **Status:** Open
-- **Goal:** Avoid sending obvious global non-internship roles at multinational companies (e.g., Senior/Staff/Director/Manager postings with zero intern/co-op/student/campus signals) to `DecisionEnricher`, reducing API usage and `decision_rpm` pressure while preserving high recall for internships.
+- **Goal:** Allow enabling/disabling the Stage 1 pre-gate via runtime configuration and CLI without code changes (useful for recall audits or forcing full `DecisionEnricher` runs).
 - **Notes / Scope:**
-  - Add a high-recall Stage 1 pre-gate that only fast-skips Stage 2A when title + department contain zero student/intern/co-op/campus signals and clearly indicate a senior/permanent role (and ATS `employment_type` is not `intern`).
-  - Route all ambiguous, student, co-op, or ATS-intern postings to `DecisionEnricher` as usual.
-
-### `OI-005` — Core decisions & filters: Country (`CA`/`US`/`Other`) and US Citizen required
-- **Area:** Enrichment / API / UI
-- **Status:** Open
-- **Goal:** Add two new decision-model-only fields (`country`: `CA` / `US` / `Other`, and `us_citizen_required`: `bool`) powered strictly by `DecisionEnricher` with zero regex/rule fallback.
-- **Notes / Scope:**
-  - Add `country` (`choice`: `CA`, `US`, `Other`) and `us_citizen_required` (`noul` / boolean, e.g., ITAR/EAR/US citizenship/security clearance requirements) to `APPLYGATOR_QUESTIONS` in `DecisionEnricher`.
-  - Add SQLite columns via idempotent migration, expose on `JobSummary`/`JobDetail`, add `/api/v1/jobs` query filters (`countries`, `exclude_us_citizen_required` / `us_citizen_required`), regenerate OpenAPI client, and surface badges + filter chips in the React UI.
+  - Add `decision_pregate_enabled: bool = True` to `AppSettings` (`APPLYGATOR_DECISION_PREGATE_ENABLED` / `config/settings.yaml`).
+  - Pass `enable_pregate` into `EnrichmentPipeline` from FastAPI app startup and `cli.py`, and add a `--no-pregate` flag to `applygator dev re-enrich`.
 
 ---
 
@@ -66,3 +59,19 @@ _None yet._
   - Made `dur_4m` term-aware in `DecisionEnricher` (plus fixed-term seasonal → `4m` inference when no longer duration is detected, without auto-inferring `4m` for `Rolling`-only postings).
   - Made `DecisionEnricher` authoritative for `terms` and `duration_months` in `EnrichmentPipeline` so Stage 1 regex false positives cannot pollute decision results.
   - Updated the frontend filter bar and detail drawer (`Start Term` + `Rolling` chip alongside `Winter 2027`, `Summer 2027`, `Fall 2027`).
+
+### `OI-004` — Stage 1 pre-gate before `DecisionEnricher`
+- **Area:** Enrichment / Cost
+- **Status:** Done
+- **Summary:**
+  - Added high-recall `should_skip_decision_pregate()` in `enricher/rules.py` that fast-skips Stage 2A only when ATS `employment_type` is not an internship, `title`/`department`/`team` contain zero student/intern/co-op/campus/seasonal signals, and `title` clearly indicates a senior, leadership, or executive role.
+  - Wired the pre-gate into `EnrichmentPipeline.run()`, persisting `is_internship=False`, `internship_probability=0.0`, `decision_model_version="stage1-pregate"`, and preserved Stage 1 ATS/pay metadata without consuming `DecisionEnricher` quota or triggering Stage 2B.
+  - Added offline unit and pipeline tests covering senior fast-skips, student/campus/ATS-intern guardrails, and ambiguous-title routing.
+
+### `OI-005` — Core decisions & filters: Country (`CA`/`US`/`Other`) and US Citizen required
+- **Area:** Enrichment / API / UI
+- **Status:** Done
+- **Summary:**
+  - Added decision-model-only `country` (`choice`: `CA` / `US` / `Other`, confidence `>= 0.60`) and `us_citizen_required` (`noul`, threshold `>= 0.50`, covering US citizenship, ITAR/EAR US person, and security clearance requirements) to `APPLYGATOR_QUESTIONS` in `DecisionEnricher` (20 questions total, zero regex fallback).
+  - Added `country` and `us_citizen_required` SQLite columns + indexes via idempotent startup migration, exposed them on `JobSummary`/`JobDetail`, and added server-side SQL filtering (`countries`, `us_citizen_required`, and `exclude_us_citizen_required` preserving `False`/`NULL`) on `/api/v1/jobs`.
+  - Regenerated the OpenAPI TypeScript client and added Country filter chips (`CA`, `US`, `Other`), an `Exclude US Citizen / ITAR` filter chip, saved preset support, and job card + detail drawer badges in the React UI.
