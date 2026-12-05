@@ -587,6 +587,8 @@ async def test_jobs_multifacet_filters_and_company_size_tier(tmp_path: Path) -> 
             internship_terms=["Winter 2027", "Summer 2027"],
             duration_months=[4, 8],
             disciplines=["robotics", "firmware"],
+            country="CA",
+            us_citizen_required=False,
             decision_model_version="gemini-decision-1",
         )
         await repo.apply_decision_enrichment(
@@ -596,6 +598,8 @@ async def test_jobs_multifacet_filters_and_company_size_tier(tmp_path: Path) -> 
             internship_terms=[],
             duration_months=[],
             disciplines=["software"],
+            country="US",
+            us_citizen_required=True,
             decision_model_version="gemini-decision-1",
         )
 
@@ -633,6 +637,8 @@ async def test_jobs_multifacet_filters_and_company_size_tier(tmp_path: Path) -> 
                     ("duration_months", "4"),
                     ("disciplines", "firmware"),
                     ("workplace_types", "hybrid"),
+                    ("countries", "CA"),
+                    ("exclude_us_citizen_required", "true"),
                     ("pay_min", "40"),
                     ("pay_period", "hour"),
                     ("size_tiers", "1-50"),
@@ -640,6 +646,18 @@ async def test_jobs_multifacet_filters_and_company_size_tier(tmp_path: Path) -> 
             )
             assert facet_resp.status_code == 200
             assert [j["external_job_id"] for j in facet_resp.json()["items"]] == ["s1"]
+            assert facet_resp.json()["items"][0]["country"] == "CA"
+            assert facet_resp.json()["items"][0]["us_citizen_required"] is False
+
+            # Explicit us_citizen_required=true matches b1 only
+            us_cit_resp = await client.get(
+                "/api/v1/jobs",
+                params=[("us_citizen_required", "true")],
+            )
+            assert us_cit_resp.status_code == 200
+            assert [j["external_job_id"] for j in us_cit_resp.json()["items"]] == ["b1"]
+            assert us_cit_resp.json()["items"][0]["country"] == "US"
+            assert us_cit_resp.json()["items"][0]["us_citizen_required"] is True
 
             # Zero-matching size_tier must return empty (NOT all jobs)
             empty_tier = await client.get(

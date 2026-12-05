@@ -40,6 +40,9 @@ class WorkType(StrEnum):
     UNKNOWN = "unknown"
 
 
+CountryCode = Literal["CA", "US", "Other"]
+
+
 class RawJob(BaseModel):
     """Raw job posting produced by a fetcher prior to enrichment."""
 
@@ -88,6 +91,8 @@ class EnrichedFields(BaseModel):
     internship_terms: list[str] = Field(default_factory=list)
     duration_months: list[int] = Field(default_factory=list)
     disciplines: list[str] = Field(default_factory=list)
+    country: CountryCode | None = None
+    us_citizen_required: bool | None = None
     pay_min: float | None = None
     pay_max: float | None = None
     pay_currency: str | None = None
@@ -149,6 +154,8 @@ class JobSummary(BaseModel):
     internship_terms: list[str] = Field(default_factory=list)
     duration_months: list[int] = Field(default_factory=list)
     disciplines: list[str] = Field(default_factory=list)
+    country: CountryCode | None = None
+    us_citizen_required: bool | None = None
     decision_model_version: str | None = None
     missed_sync_count: int = 0
     is_active: bool = True
@@ -187,6 +194,9 @@ class JobFilterParams(BaseModel):
     duration_months: list[int] | None = None
     disciplines: list[str] | None = None
     workplace_types: list[str] | None = None
+    countries: list[str] | None = None
+    us_citizen_required: bool | None = None
+    exclude_us_citizen_required: bool = False
     pay_min: float | None = None
     pay_period: str | None = None
     size_tiers: list[str] | None = None

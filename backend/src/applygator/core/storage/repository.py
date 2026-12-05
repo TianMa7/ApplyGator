@@ -334,6 +334,9 @@ class StorageRepository:
         duration_months: list[int] | None = None,
         disciplines: list[str] | None = None,
         workplace_types: list[str] | None = None,
+        countries: list[str] | None = None,
+        us_citizen_required: bool | None = None,
+        exclude_us_citizen_required: bool = False,
         pay_min: float | None = None,
         pay_period: str | None = None,
         company_ids: list[str] | None = None,
@@ -421,6 +424,30 @@ class StorageRepository:
             if workplace_types:
                 lowered_workplace = [wt.lower() for wt in workplace_types]
                 conditions.append(func.lower(Job.workplace_type).in_(lowered_workplace))
+            effective_countries = (
+                countries if countries is not None else effective_filters.countries
+            )
+            if effective_countries:
+                lowered_countries = [c.strip().lower() for c in effective_countries if c.strip()]
+                if lowered_countries:
+                    conditions.append(func.lower(Job.country).in_(lowered_countries))
+            effective_us_citizen = (
+                us_citizen_required
+                if us_citizen_required is not None
+                else effective_filters.us_citizen_required
+            )
+            effective_exclude_us_citizen = (
+                exclude_us_citizen_required or effective_filters.exclude_us_citizen_required
+            )
+            if effective_us_citizen is not None:
+                conditions.append(Job.us_citizen_required.is_(effective_us_citizen))
+            elif effective_exclude_us_citizen:
+                conditions.append(
+                    or_(
+                        Job.us_citizen_required.is_(False),
+                        Job.us_citizen_required.is_(None),
+                    )
+                )
             if pay_min is not None:
                 conditions.append(or_(Job.pay_min >= pay_min, Job.pay_max >= pay_min))
             if pay_period is not None:
@@ -525,6 +552,8 @@ class StorageRepository:
         internship_terms: list[str] | None = None,
         duration_months: list[int] | None = None,
         disciplines: list[str] | None = None,
+        country: str | None = None,
+        us_citizen_required: bool | None = None,
         decision_model_version: str | None = None,
         workplace_type: str | None = None,
         pay_min: float | None = None,
@@ -550,6 +579,10 @@ class StorageRepository:
                     job.duration_months_json = json.dumps(duration_months)
                 if disciplines is not None:
                     job.disciplines_json = json.dumps(disciplines)
+                if country is not None:
+                    job.country = country
+                if us_citizen_required is not None:
+                    job.us_citizen_required = us_citizen_required
                 if decision_model_version is not None:
                     job.decision_model_version = decision_model_version
                 # Fallback extractions: only populate when structured ATS value is absent.

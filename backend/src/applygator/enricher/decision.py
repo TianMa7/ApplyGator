@@ -27,6 +27,8 @@ TERM_THRESHOLD = 0.50
 DURATION_THRESHOLD = 0.50
 DISCIPLINE_THRESHOLD = 0.45
 WORKPLACE_CONFIDENCE_THRESHOLD = 0.70
+COUNTRY_CONFIDENCE_THRESHOLD = 0.60
+US_CITIZEN_REQUIRED_THRESHOLD = 0.50
 ESCALATE_PAY_THRESHOLD = 0.40
 ESCALATE_DATES_THRESHOLD = 0.60
 
@@ -64,8 +66,9 @@ class DecisionQuestion:
         }
 
 
-# 18 atomic calibrated questions covering internship classification, 2027/rolling terms,
-# co-op durations, engineering disciplines, workplace mode, and generative escalation signals.
+# 20 atomic calibrated questions covering internship classification, 2027/rolling terms,
+# co-op durations, engineering disciplines, workplace mode, country, US citizenship/ITAR,
+# and generative escalation signals.
 APPLYGATOR_QUESTIONS: tuple[DecisionQuestion, ...] = (
     DecisionQuestion(
         key="is_internship",
@@ -160,6 +163,25 @@ APPLYGATOR_QUESTIONS: tuple[DecisionQuestion, ...] = (
         choices=("onsite", "hybrid", "remote", "unknown"),
     ),
     DecisionQuestion(
+        key="country",
+        question_type="choice",
+        question=(
+            "Which country is this job posting primarily located in? "
+            "Choose CA for Canada, US for United States, or Other for any other country "
+            "or when the country cannot be determined."
+        ),
+        choices=("CA", "US", "Other"),
+    ),
+    DecisionQuestion(
+        key="us_citizen_required",
+        question_type="noul",
+        question=(
+            "Does this posting require US citizenship, US permanent residency / US person "
+            "status (e.g., ITAR/EAR export control compliance), or a US government "
+            "security clearance?"
+        ),
+    ),
+    DecisionQuestion(
         key="mentions_pay",
         question_type="noul",
         question=(
@@ -203,6 +225,12 @@ _DISCIPLINE_KEY_MAP: tuple[tuple[str, str], ...] = (
     ("disc_software", "software"),
 )
 
+_COUNTRY_CHOICE_MAP: dict[str, Literal["CA", "US", "Other"]] = {
+    "ca": "CA",
+    "us": "US",
+    "other": "Other",
+}
+
 _KNOWN_KEYS: frozenset[str] = frozenset(q.key for q in APPLYGATOR_QUESTIONS)
 
 
@@ -216,6 +244,9 @@ class DecisionResult(BaseModel):
     disciplines: list[str] = Field(default_factory=list)
     workplace_type: WorkType | None = None
     workplace_confidence: float | None = None
+    country: Literal["CA", "US", "Other"] | None = None
+    country_confidence: float | None = None
+    us_citizen_required: bool | None = None
     mentions_pay_probability: float = 0.0
     mentions_specific_dates_probability: float = 0.0
     should_escalate_to_generative: bool = False
@@ -521,7 +552,29 @@ class DecisionEnricher:
                 except ValueError:
                     resolved_workplace = None
 
-        # 6. Escalation routing to Stage 2B generative AI
+        # 6. Country (choice in CA/US/Other with confidence >= 0.60, decision-model only)
+        resolved_country: Literal["CA", "US", "Other"] | None = None
+        country_conf: float | None = None
+        if "country" in answers:
+            c_choice, c_conf = _parse_choice_answer(answers["country"])
+            country_conf = c_conf
+            if (
+                c_choice is not None
+                and c_choice in _COUNTRY_CHOICE_MAP
+                and c_conf is not None
+                and c_conf >= COUNTRY_CONFIDENCE_THRESHOLD
+            ):
+                resolved_country = _COUNTRY_CHOICE_MAP[c_choice]
+
+        # 7. US citizenship / ITAR / clearance requirement (decision-model only)
+        us_citizen_prob = raw_probs.get("us_citizen_required")
+        us_citizen_required = (
+            us_citizen_prob >= US_CITIZEN_REQUIRED_THRESHOLD
+            if us_citizen_prob is not None
+            else None
+        )
+
+        # 8. Escalation routing to Stage 2B generative AI
         mentions_pay_prob = raw_probs.get("mentions_pay", 0.0)
         mentions_dates_prob = raw_probs.get("mentions_specific_dates", 0.0)
         should_escalate = is_internship and (
@@ -537,6 +590,9 @@ class DecisionEnricher:
             disciplines=disciplines,
             workplace_type=resolved_workplace,
             workplace_confidence=workplace_conf,
+            country=resolved_country,
+            country_confidence=country_conf,
+            us_citizen_required=us_citizen_required,
             mentions_pay_probability=mentions_pay_prob,
             mentions_specific_dates_probability=mentions_dates_prob,
             should_escalate_to_generative=should_escalate,

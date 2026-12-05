@@ -14,7 +14,12 @@ from applygator.core.schemas import (
 from applygator.core.storage import StorageRepository
 from applygator.enricher.ai import AIEnricher
 from applygator.enricher.decision import DecisionEnricher, DecisionResult
-from applygator.enricher.rules import DeterministicExtraction, extract_deterministic_details
+from applygator.enricher.rules import (
+    STAGE1_PREGATE_MODEL_VERSION,
+    DeterministicExtraction,
+    extract_deterministic_details,
+    should_skip_decision_pregate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +38,8 @@ def _merge_decision_fields(base: EnrichedFields, decision: DecisionResult) -> En
         internship_terms=list(dict.fromkeys(decision.terms)),
         duration_months=sorted(set(decision.duration_months)),
         disciplines=list(decision.disciplines),
+        country=decision.country,
+        us_citizen_required=decision.us_citizen_required,
         pay_min=base.pay_min,
         pay_max=base.pay_max,
         pay_currency=base.pay_currency,
@@ -82,6 +89,7 @@ class EnrichmentPipeline:
 
             partial: dict[int, EnrichedFields] = {}
             needs_ai_jobs: list[JobDetail] = []
+            pregated_count = 0
 
             for job in batch:
                 # Stage 1: Deterministic ATS metadata preservation + pay-range regex
@@ -100,21 +108,47 @@ class EnrichmentPipeline:
                 self._last_deterministic[job.id] = det
                 fields = det.to_enriched_fields()
 
-                # Stage 2A: Required Gemini DecisionEnricher (fail-fast, zero silent fallback)
-                try:
-                    decision = await self._decision.evaluate(
-                        title=job.title,
-                        raw_description=job.raw_description,
-                        company=job.company_id,
-                        location=det.location,
-                        employment_type=job.employment_type,
-                        workplace_type=job.workplace_type,
-                        department=job.department,
-                        pay_min=det.pay_min,
+                # Stage 1 pre-gate: fast-skip obvious senior/permanent roles before Stage 2A
+                if should_skip_decision_pregate(
+                    job.title,
+                    department=job.department,
+                    team=job.team,
+                    employment_type=job.employment_type,
+                ):
+                    pregated_count += 1
+                    decision = DecisionResult(
+                        is_internship=False,
+                        internship_probability=0.0,
+                        terms=[],
+                        duration_months=[],
+                        disciplines=[],
+                        workplace_type=None,
+                        should_escalate_to_generative=False,
+                        decision_model_version=STAGE1_PREGATE_MODEL_VERSION,
                     )
-                except Exception:
-                    await self._repo.apply_enrichment(job.id, fields, EnrichmentStatus.FAILED)
-                    raise
+                    logger.debug(
+                        "Stage 1 pre-gate skipped DecisionEnricher for job_id=%d title=%r",
+                        job.id,
+                        job.title,
+                    )
+                else:
+                    # Stage 2A: Required Gemini DecisionEnricher (fail-fast, zero silent fallback)
+                    try:
+                        decision = await self._decision.evaluate(
+                            title=job.title,
+                            raw_description=job.raw_description,
+                            company=job.company_id,
+                            location=det.location,
+                            employment_type=job.employment_type,
+                            workplace_type=job.workplace_type,
+                            department=job.department,
+                            pay_min=det.pay_min,
+                        )
+                    except Exception:
+                        await self._repo.apply_enrichment(
+                            job.id, fields, EnrichmentStatus.FAILED
+                        )
+                        raise
 
                 self._last_decisions[job.id] = decision
                 fields = _merge_decision_fields(fields, decision)
@@ -122,6 +156,13 @@ class EnrichmentPipeline:
                     needs_ai_jobs.append(job)
 
                 partial[job.id] = fields
+
+            if pregated_count:
+                logger.info(
+                    "Stage 1 pre-gate fast-skipped %d/%d job(s) before DecisionEnricher",
+                    pregated_count,
+                    len(batch),
+                )
 
             # Stage 2B: Optional generative AI enrichment for escalated jobs
             ai_failed = False
@@ -181,6 +222,8 @@ class EnrichmentPipeline:
                     internship_terms=list(dict.fromkeys(job_decision.terms)),
                     duration_months=sorted(set(job_decision.duration_months)),
                     disciplines=list(job_decision.disciplines),
+                    country=job_decision.country,
+                    us_citizen_required=job_decision.us_citizen_required,
                     decision_model_version=job_decision.decision_model_version,
                     workplace_type=fallback_workplace,
                     pay_min=fallback_pay_min,

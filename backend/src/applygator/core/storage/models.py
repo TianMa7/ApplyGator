@@ -52,6 +52,8 @@ class Job(Base):
         Index("ix_jobs_enrichment_status", "enrichment_status"),
         Index("ix_jobs_is_internship", "is_internship"),
         Index("ix_jobs_is_active", "is_active"),
+        Index("ix_jobs_country", "country"),
+        Index("ix_jobs_us_citizen_required", "us_citizen_required"),
         Index("ix_jobs_v12_facets", "is_active", "is_internship", "workplace_type", "pay_min"),
     )
 
@@ -96,6 +98,8 @@ class Job(Base):
     internship_terms_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     duration_months_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     disciplines_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    country: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    us_citizen_required: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     decision_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # Company lifecycle state

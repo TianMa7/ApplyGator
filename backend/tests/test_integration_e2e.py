@@ -1096,7 +1096,8 @@ async def test_v12_hybrid_decision_facets_and_expiry_lifecycle_seam(
         # 1. Ingest Ashby postings + run hybrid 3-stage enrichment
         await _trigger_refresh_and_wait(app, client)
 
-        assert len(fake_genai.decisions_api.calls) == 3
+        # Stage 1 pre-gate fast-skips "Staff Backend Engineer" before DecisionEnricher
+        assert len(fake_genai.decisions_api.calls) == 2
         # Selective Stage 2B escalation: ONLY "Mechanical Design Co-op"
         # (intern + mentions_pay + no ATS pay_min)
         assert router.ai_call_count == 1

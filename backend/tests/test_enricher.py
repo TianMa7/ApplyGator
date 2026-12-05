@@ -23,9 +23,11 @@ from applygator.enricher.decision import (
 from applygator.enricher.pipeline import EnrichmentPipeline
 from applygator.enricher.ratelimit import AsyncRateLimiter
 from applygator.enricher.rules import (
+    STAGE1_PREGATE_MODEL_VERSION,
     extract_deterministic_details,
     is_ats_internship,
     normalize_ats_workplace_type,
+    should_skip_decision_pregate,
 )
 
 
@@ -498,43 +500,55 @@ def _make_decision_response(
     disc_software: float = 0.0,
     workplace_choice: str = "unknown",
     workplace_conf: float = 0.90,
+    country_choice: str | None = None,
+    country_conf: float = 0.90,
+    us_citizen_required: float | None = None,
     mentions_pay: float = 0.0,
     mentions_specific_dates: float = 0.0,
 ) -> dict[str, Any]:
-    return {
-        "answers": [
-            {"id": "is_internship", "probability": is_internship},
-            {"id": "term_winter_2027", "probability": term_winter_2027},
-            {"id": "term_summer_2027", "probability": term_summer_2027},
-            {"id": "term_fall_2027", "probability": term_fall_2027},
-            {"id": "term_rolling", "probability": term_rolling},
-            {"id": "dur_4m", "probability": dur_4m},
-            {"id": "dur_8m", "probability": dur_8m},
-            {"id": "dur_12m", "probability": dur_12m},
-            {"id": "dur_16m", "probability": dur_16m},
-            {"id": "disc_robotics", "probability": disc_robotics},
-            {"id": "disc_mechatronics", "probability": disc_mechatronics},
-            {"id": "disc_mechanical", "probability": disc_mechanical},
-            {"id": "disc_electrical", "probability": disc_electrical},
-            {"id": "disc_firmware", "probability": disc_firmware},
-            {"id": "disc_software", "probability": disc_software},
-            {
-                "id": "workplace_type",
-                "choice": workplace_choice,
-                "confidence": workplace_conf,
-            },
-            {"id": "mentions_pay", "probability": mentions_pay},
-            {"id": "mentions_specific_dates", "probability": mentions_specific_dates},
-        ]
-    }
+    answers: list[dict[str, Any]] = [
+        {"id": "is_internship", "probability": is_internship},
+        {"id": "term_winter_2027", "probability": term_winter_2027},
+        {"id": "term_summer_2027", "probability": term_summer_2027},
+        {"id": "term_fall_2027", "probability": term_fall_2027},
+        {"id": "term_rolling", "probability": term_rolling},
+        {"id": "dur_4m", "probability": dur_4m},
+        {"id": "dur_8m", "probability": dur_8m},
+        {"id": "dur_12m", "probability": dur_12m},
+        {"id": "dur_16m", "probability": dur_16m},
+        {"id": "disc_robotics", "probability": disc_robotics},
+        {"id": "disc_mechatronics", "probability": disc_mechatronics},
+        {"id": "disc_mechanical", "probability": disc_mechanical},
+        {"id": "disc_electrical", "probability": disc_electrical},
+        {"id": "disc_firmware", "probability": disc_firmware},
+        {"id": "disc_software", "probability": disc_software},
+        {
+            "id": "workplace_type",
+            "choice": workplace_choice,
+            "confidence": workplace_conf,
+        },
+        {"id": "mentions_pay", "probability": mentions_pay},
+        {"id": "mentions_specific_dates", "probability": mentions_specific_dates},
+    ]
+    if country_choice is not None:
+        answers.append(
+            {"id": "country", "choice": country_choice, "confidence": country_conf}
+        )
+    if us_citizen_required is not None:
+        answers.append(
+            {"id": "us_citizen_required", "probability": us_citizen_required}
+        )
+    return {"answers": answers}
 
 
 def test_decision_questions_and_document_builder() -> None:
     keys = [q.key for q in APPLYGATOR_QUESTIONS]
-    assert len(keys) == 18
+    assert len(keys) == 20
     assert "is_internship" in keys
     assert "term_rolling" in keys
     assert "workplace_type" in keys
+    assert "country" in keys
+    assert "us_citizen_required" in keys
     assert "mentions_pay" in keys
     assert "mentions_specific_dates" in keys
 
@@ -993,10 +1007,13 @@ async def test_decision_enricher_google_genai_create_api() -> None:
     assert call["model"] == "gemini-decision-1"
     assert "Robotics Engineering Student - Winter 2027" in call["input"]
     assert isinstance(call["questions"], dict)
-    assert len(call["questions"]) == 18
+    assert len(call["questions"]) == 20
     assert call["questions"]["is_internship"]["type"] == "noul"
     assert "instructions" in call["questions"]["is_internship"]
     assert call["questions"]["workplace_type"]["type"] == "choice"
+    assert call["questions"]["country"]["type"] == "choice"
+    assert set(call["questions"]["country"]["criteria"].keys()) == {"CA", "US", "Other"}
+    assert call["questions"]["us_citizen_required"]["type"] == "noul"
     assert set(call["questions"]["workplace_type"]["criteria"].keys()) == {
         "onsite",
         "hybrid",
@@ -1160,7 +1177,7 @@ async def test_pipeline_decision_enricher_authoritative_over_stage1_regex(
             jobs=[
                 RawJob(
                     external_job_id="noisy-ft-1",
-                    title="Senior Robotics Engineer",
+                    title="Robotics Engineer",
                     canonical_url="https://acme.example.com/jobs/noisy-ft-1",
                     raw_description=(
                         "Requires 12 months of C++ experience. "
@@ -1183,6 +1200,7 @@ async def test_pipeline_decision_enricher_authoritative_over_stage1_regex(
     )
     processed = await pipeline.run()
     assert processed == 1
+    assert len(decision_client.decisions_api.calls) == 1
 
     page = await repo.list_jobs()
     assert len(page.items) == 1
@@ -1190,6 +1208,264 @@ async def test_pipeline_decision_enricher_authoritative_over_stage1_regex(
     assert job.is_internship is False
     assert job.internship_terms == []
     assert job.duration_months == []
+
+
+def test_stage1_pregate_skips_obvious_senior_and_preserves_high_recall() -> None:
+    # Obvious senior / leadership / executive titles -> fast-skip Stage 2A
+    obvious_non_internships = [
+        ("Senior Software Engineer", "Engineering", None, "full_time"),
+        ("Sr. Robotics Engineer", "Autonomy", None, None),
+        ("Sr Firmware Engineer", None, None, None),
+        ("Staff Mechanical Engineer", "Hardware", None, "Full-Time"),
+        ("Principal Electrical Engineer", None, None, None),
+        ("Distinguished Engineer", "Core Platform", None, None),
+        ("Engineering Manager", "Platform", None, None),
+        ("Director of Autonomy", "Robotics", None, None),
+        ("VP of Engineering", "Executive", None, None),
+        ("Vice President, Hardware", None, None, None),
+        ("Head of Robotics", None, None, None),
+        ("Chief Technology Officer", None, None, None),
+        ("Solutions Architect", "Customer Success", None, None),
+        ("Tech Lead, Perception", "Autonomy", None, None),
+        ("Lead Mechanical Engineer", "Hardware", None, None),
+        ("Software Engineer III", "Core", None, None),
+        ("Mechanical Engineer IV", "Hardware", None, None),
+        ("<b>Senior</b> Backend Engineer", "Cloud", None, None),
+    ]
+    for title, dept, team, emp_type in obvious_non_internships:
+        assert should_skip_decision_pregate(
+            title, department=dept, team=team, employment_type=emp_type
+        ) is True, f"Expected pre-gate skip for {title!r}"
+
+    # High-recall guardrails: NEVER skip if student/intern/co-op/campus signal or ATS intern
+    must_route_to_decision = [
+        # Intern / co-op / student in title even alongside senior/manager keywords
+        ("Senior Software Engineer Intern", "Engineering", None, None),
+        ("Staff Robotics Co-op", "Autonomy", None, None),
+        ("Product Manager Intern", "Product", None, None),
+        ("Summer Engineering Manager", "Engineering", None, None),
+        ("Director of University Recruiting", "People", None, None),
+        ("Campus Program Manager", "People", None, None),
+        ("Stagiaire Ingénieur Senior", "R&D", None, None),
+        ("Werkstudent Senior Developer", "Engineering", None, None),
+        # Student/campus signal in department or team
+        ("Program Manager", "University Recruiting", None, None),
+        ("Senior Coordinator", "People", "Early Career Programs", None),
+        ("Engineering Lead", "Campus Talent", None, None),
+        # ATS employment_type explicitly indicates intern/co-op
+        ("Engineering Manager", "Platform", None, "intern"),
+        ("Senior Analyst", "Finance", None, "Co-op Student"),
+        # Ambiguous / generic / entry-level titles -> MUST route to DecisionEnricher
+        ("Software Engineer", "Engineering", None, None),
+        ("Robotics Engineer", "Autonomy", None, None),
+        ("SRE", "Infrastructure", None, None),
+        ("Platform Specialist", None, None, None),
+        ("Account Executive", "Sales", None, None),
+        ("Junior Software Engineer", "Engineering", None, None),
+        ("Associate Engineer", "Hardware", None, None),
+        ("Research Fellow", "AI Lab", None, None),
+        ("", "Engineering", None, None),
+    ]
+    for title, dept, team, emp_type in must_route_to_decision:
+        assert (
+            should_skip_decision_pregate(
+                title, department=dept, team=team, employment_type=emp_type
+            )
+            is False
+        ), f"Expected DecisionEnricher routing for {title!r} (dept={dept!r}, team={team!r})"
+
+
+async def test_pipeline_stage1_pregate_skips_decision_and_persists_fields(
+    repo_and_engine,
+) -> None:
+    repo, _ = repo_and_engine
+    await repo.sync_fetch_outcome(
+        "acme",
+        FetchOutcome(
+            jobs=[
+                # 1. Obvious senior role -> fast-skipped before DecisionEnricher
+                RawJob(
+                    external_job_id="pregate-senior",
+                    canonical_url="https://acme.example.com/jobs/pregate-senior",
+                    title="Senior Staff Software Engineer",
+                    raw_description=(
+                        "Lead distributed systems architecture. Salary: $180k-$220k/yr USD."
+                    ),
+                    location="San Francisco, CA",
+                    department="Core Infrastructure",
+                    employment_type="full_time",
+                    workplace_type="hybrid",
+                ),
+                # 2. Obvious director role -> fast-skipped before DecisionEnricher
+                RawJob(
+                    external_job_id="pregate-director",
+                    canonical_url="https://acme.example.com/jobs/pregate-director",
+                    title="Director of Hardware Engineering",
+                    raw_description="Oversee global hardware teams.",
+                    location="Toronto, ON",
+                    department="Hardware",
+                ),
+                # 3. Manager title, but University department -> MUST route to DecisionEnricher
+                RawJob(
+                    external_job_id="route-campus-dept",
+                    canonical_url="https://acme.example.com/jobs/route-campus-dept",
+                    title="Program Manager",
+                    raw_description="Manage university recruiting events.",
+                    location="New York, NY",
+                    department="University Recruiting",
+                ),
+                # 4. Senior title with ATS employment_type="intern" -> route to DecisionEnricher
+                RawJob(
+                    external_job_id="route-ats-intern",
+                    canonical_url="https://acme.example.com/jobs/route-ats-intern",
+                    title="Senior Lab Assistant Manager",
+                    raw_description="Student placement assisting lab operations.",
+                    location="Waterloo, ON",
+                    employment_type="intern",
+                ),
+                # 5. Ambiguous title -> MUST route to DecisionEnricher
+                RawJob(
+                    external_job_id="route-ambiguous",
+                    canonical_url="https://acme.example.com/jobs/route-ambiguous",
+                    title="Robotics Engineer",
+                    raw_description="Work on motion planning.",
+                    location="Boston, MA",
+                ),
+            ]
+        ),
+        datetime.now(UTC),
+    )
+
+    jobs = await repo.get_retryable_enrichment_jobs()
+    by_ext = {j.external_job_id: j for j in jobs}
+
+    def _router(doc: str) -> dict[str, Any]:
+        if "Senior Lab Assistant Manager" in doc:
+            return _make_decision_response(
+                is_internship=0.88,
+                term_summer_2027=0.80,
+                dur_4m=0.82,
+            )
+        return _make_decision_response(is_internship=0.05)
+
+    decision_client = _FakeGenAIClient(response_fn=_router)
+    fake_http = _FakeHttpClient(error=AssertionError("Stage 2B should not be called"))
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key="sk-test", http_client=fake_http),  # type: ignore[arg-type]
+        decision_enricher=DecisionEnricher(client=decision_client),
+        batch_size=20,
+    )
+
+    processed = await pipeline.run()
+    assert processed == 5
+
+    # Only the 3 non-pregated jobs reached DecisionEnricher (2 senior/director jobs skipped)
+    assert len(decision_client.decisions_api.calls) == 3
+    called_docs = "\n".join(call["contents"] for call in decision_client.decisions_api.calls)
+    assert "Senior Staff Software Engineer" not in called_docs
+    assert "Director of Hardware Engineering" not in called_docs
+    assert "Program Manager" in called_docs
+    assert "Senior Lab Assistant Manager" in called_docs
+    assert "Robotics Engineer" in called_docs
+
+    # Verify pre-gated senior job persisted cleanly with Stage 1 ATS/pay preserved
+    senior = await repo.get_job(by_ext["pregate-senior"].id)
+    assert senior is not None
+    assert senior.enrichment_status == EnrichmentStatus.DONE
+    assert senior.is_internship is False
+    assert senior.internship_probability == pytest.approx(0.0)
+    assert senior.internship_terms == []
+    assert senior.duration_months == []
+    assert senior.disciplines == []
+    assert senior.decision_model_version == STAGE1_PREGATE_MODEL_VERSION
+    assert senior.workplace_type == "hybrid"
+    assert senior.pay_min == pytest.approx(180000.0)
+    assert senior.pay_max == pytest.approx(220000.0)
+    assert senior.pay_currency == "USD"
+
+    # Verify ATS-intern job still reached DecisionEnricher and was classified as internship
+    ats_intern = await repo.get_job(by_ext["route-ats-intern"].id)
+    assert ats_intern is not None
+    assert ats_intern.is_internship is True
+    assert ats_intern.decision_model_version == "gemini-decision-1"
+
+
+async def test_decision_enricher_country_and_us_citizen_required(repo_and_engine) -> None:
+    # 1. High-confidence US + ITAR required
+    us_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.95,
+            country_choice="US",
+            country_conf=0.94,
+            us_citizen_required=0.88,
+        )
+    )
+    res_us = await DecisionEnricher(client=us_client).evaluate(
+        title="Aerospace Propulsion Intern",
+        raw_description="ITAR compliance: must be a US Person. Located in Hawthorne, CA.",
+    )
+    assert res_us.country == "US"
+    assert res_us.us_citizen_required is True
+
+    # 2. High-confidence CA + not US citizen required
+    ca_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.92,
+            country_choice="CA",
+            country_conf=0.91,
+            us_citizen_required=0.05,
+        )
+    )
+    res_ca = await DecisionEnricher(client=ca_client).evaluate(
+        title="Robotics Co-op",
+        raw_description="Waterloo, Ontario. Open to Canadian work permits.",
+    )
+    assert res_ca.country == "CA"
+    assert res_ca.us_citizen_required is False
+
+    # 3. Low-confidence country (< 0.60) -> None (no regex fallback)
+    low_conf_client = _FakeGenAIClient(
+        response=_make_decision_response(
+            is_internship=0.80,
+            country_choice="Other",
+            country_conf=0.45,
+        )
+    )
+    res_low = await DecisionEnricher(client=low_conf_client).evaluate(
+        title="Software Intern",
+        raw_description="Remote role.",
+    )
+    assert res_low.country is None
+    assert res_low.us_citizen_required is None
+
+    # 4. End-to-end persistence via EnrichmentPipeline
+    repo, _ = repo_and_engine
+    await repo.sync_fetch_outcome(
+        "acme",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="itar-us-1",
+                    canonical_url="https://acme.example.com/jobs/itar-us-1",
+                    title="Avionics Firmware Intern",
+                    raw_description="Requires US citizenship (ITAR). Los Angeles, CA.",
+                    location="Los Angeles, CA",
+                )
+            ]
+        ),
+        datetime.now(UTC),
+    )
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=DecisionEnricher(client=us_client),
+    )
+    assert await pipeline.run() == 1
+    listed = await repo.list_jobs(countries=["US"], us_citizen_required=True)
+    assert listed.total == 1
+    assert listed.items[0].country == "US"
+    assert listed.items[0].us_citizen_required is True
 
 
 

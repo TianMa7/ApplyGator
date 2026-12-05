@@ -20,6 +20,8 @@ _JOBS_V12_COLUMNS: tuple[tuple[str, str], ...] = (
     ("internship_terms_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("duration_months_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("disciplines_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("country", "VARCHAR(16)"),
+    ("us_citizen_required", "BOOLEAN"),
     ("decision_model_version", "VARCHAR(64)"),
     ("last_seen_at", "DATETIME"),
     ("missed_sync_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -29,6 +31,8 @@ _JOBS_V12_COLUMNS: tuple[tuple[str, str], ...] = (
 _JOBS_V12_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_jobs_is_internship ON jobs (is_internship)",
     "CREATE INDEX IF NOT EXISTS ix_jobs_is_active ON jobs (is_active)",
+    "CREATE INDEX IF NOT EXISTS ix_jobs_country ON jobs (country)",
+    "CREATE INDEX IF NOT EXISTS ix_jobs_us_citizen_required ON jobs (us_citizen_required)",
     (
         "CREATE INDEX IF NOT EXISTS ix_jobs_v12_facets "
         "ON jobs (is_active, is_internship, workplace_type, pay_min)"

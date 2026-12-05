@@ -390,15 +390,21 @@ async def test_idempotent_v11_sqlite_migration_preserves_saved_and_applied(
             "internship_terms_json",
             "duration_months_json",
             "disciplines_json",
+            "country",
+            "us_citizen_required",
             "decision_model_version",
             "last_seen_at",
             "missed_sync_count",
             "is_active",
         }
         assert expected_cols.issubset(cols)
-        assert {"ix_jobs_v12_facets", "ix_jobs_is_internship", "ix_jobs_is_active"}.issubset(
-            indexes
-        )
+        assert {
+            "ix_jobs_v12_facets",
+            "ix_jobs_is_internship",
+            "ix_jobs_is_active",
+            "ix_jobs_country",
+            "ix_jobs_us_citizen_required",
+        }.issubset(indexes)
 
         async with sessionmaker() as session:
             rows = (
@@ -609,6 +615,8 @@ async def test_list_jobs_v12_multi_facet_filters(repo_and_engine) -> None:
         internship_terms=["Summer 2026", "Fall 2026"],
         duration_months=[4, 8],
         disciplines=["ML", "Data"],
+        country="CA",
+        us_citizen_required=False,
         decision_model_version="gemini-decision-1",
     )
     await repo.apply_decision_enrichment(
@@ -618,6 +626,8 @@ async def test_list_jobs_v12_multi_facet_filters(repo_and_engine) -> None:
         internship_terms=[],
         duration_months=[],
         disciplines=["SWE"],
+        country="US",
+        us_citizen_required=True,
         decision_model_version="gemini-decision-1",
     )
     await repo.apply_decision_enrichment(
@@ -627,6 +637,7 @@ async def test_list_jobs_v12_multi_facet_filters(repo_and_engine) -> None:
         internship_terms=["Fall 2026"],
         duration_months=[4],
         disciplines=["SWE"],
+        country="Other",
         decision_model_version="gemini-decision-1",
     )
     await repo.apply_decision_enrichment(
@@ -636,6 +647,7 @@ async def test_list_jobs_v12_multi_facet_filters(repo_and_engine) -> None:
         internship_terms=["Winter 2027"],
         duration_months=[14],
         disciplines=["SWE", "Frontend"],
+        country="US",
         decision_model_version="gemini-decision-1",
     )
 
@@ -730,3 +742,23 @@ async def test_list_jobs_v12_multi_facet_filters(repo_and_engine) -> None:
         j.external_job_id for j in (await repo.list_jobs(company_ids=["beta"])).items
     } == {"b1"}
     assert (await repo.list_jobs(company_ids=[])).total == 0
+
+    # countries filter (case-insensitive)
+    assert {
+        j.external_job_id for j in (await repo.list_jobs(countries=["ca"])).items
+    } == {"a1"}
+    assert {
+        j.external_job_id for j in (await repo.list_jobs(countries=["CA", "US"])).items
+    } == {"a1", "a2", "b1"}
+
+    # us_citizen_required & exclude_us_citizen_required (keeps False and NULL, excludes True)
+    assert {
+        j.external_job_id for j in (await repo.list_jobs(us_citizen_required=True)).items
+    } == {"a2"}
+    assert {
+        j.external_job_id for j in (await repo.list_jobs(us_citizen_required=False)).items
+    } == {"a1"}
+    assert {
+        j.external_job_id
+        for j in (await repo.list_jobs(exclude_us_citizen_required=True)).items
+    } == {"a1", "b1"}
