@@ -87,8 +87,10 @@ class AppSettings(BaseSettings):
     ai_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
     ai_batch_size: int = 20
+    ai_rpm: float = 0.0
     gemini_api_key: str | None = None
     decision_model: str = "gemini-decision-1"
+    decision_rpm: float = 0.0
     internship_probability_threshold: float = 0.25
     anomaly_drop_threshold: float = 0.8
     anomaly_min_active_jobs: int = 5

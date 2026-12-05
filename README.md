@@ -85,8 +85,10 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 | `APPLYGATOR_AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL for batched AI enrichment (e.g., `https://generativelanguage.googleapis.com/v1beta/openai`, OpenRouter, or local Ollama). |
 | `APPLYGATOR_AI_MODEL` | `gpt-4o-mini` | Chat-completions model name sent to the AI endpoint. |
 | `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of ambiguous jobs sent per AI batch request. |
+| `APPLYGATOR_AI_RPM` | `0` | Optional requests-per-minute pacing limit for Stage 2B `AIEnricher` (`0` = unlimited). |
 | `APPLYGATOR_GEMINI_API_KEY` | *(unset)* | Optional Google Gemini API key enabling Stage 2A `DecisionEnricher` (`gemini-decision-1`) when installed via `uv sync --extra decision`. |
 | `APPLYGATOR_DECISION_MODEL` | `gemini-decision-1` | Calibrated Gemini Decisions API model name used by `DecisionEnricher`. |
+| `APPLYGATOR_DECISION_RPM` | `0` | Optional requests-per-minute pacing limit for Stage 2A `DecisionEnricher` (`0` = unlimited; e.g., `15` for Gemini free tier). |
 | `APPLYGATOR_INTERNSHIP_PROBABILITY_THRESHOLD` | `0.25` | Minimum calibrated probability required to classify a posting as an internship (ATS `employment_type="intern"` always overrides to `true`). |
 | `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS` | `6` | Default polling interval in hours used when a company does not set its own `poll_interval_hours`. |
 | `APPLYGATOR_DATABASE_URL` | `sqlite+aiosqlite:///data/applygator.db` | SQLAlchemy async database URL (`sqlite+aiosqlite:////app/data/applygator.db` in Docker). |

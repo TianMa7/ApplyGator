@@ -9,6 +9,7 @@ from typing import Any
 from applygator.core.html import html_to_text
 from applygator.core.http import HttpClient
 from applygator.core.schemas import EnrichedFields, JobDetail, PositionType, WorkType
+from applygator.enricher.ratelimit import AsyncRateLimiter
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -116,6 +117,8 @@ class AIEnricher:
         base_url: str = _DEFAULT_BASE_URL,
         timeout: float = 30.0,
         max_description_chars: int = 2000,
+        rpm: float = 0.0,
+        rate_limiter: AsyncRateLimiter | None = None,
         http_client: HttpClient | None = None,
     ) -> None:
         self._api_key = api_key
@@ -123,6 +126,7 @@ class AIEnricher:
         self._base_url = base_url
         self._timeout = timeout
         self._max_description_chars = max_description_chars
+        self._rate_limiter = rate_limiter or AsyncRateLimiter(rpm)
         self._http_client = http_client
 
     @property
@@ -186,6 +190,7 @@ class AIEnricher:
             "Content-Type": "application/json",
         }
         payload = self._build_request_payload(jobs, merged)
+        await self._rate_limiter.acquire()
 
         if self._http_client is not None:
             response = await self._http_client.post_json(

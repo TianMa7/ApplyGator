@@ -359,11 +359,13 @@ async def execute_re_enrich(
             api_key=app_settings.ai_api_key,
             model=app_settings.ai_model,
             base_url=app_settings.ai_base_url,
+            rpm=app_settings.ai_rpm,
         )
         effective_decision = decision_enricher or DecisionEnricher(
             api_key=app_settings.gemini_api_key,
             model=app_settings.decision_model,
             internship_threshold=app_settings.internship_probability_threshold,
+            rpm=app_settings.decision_rpm,
         )
         scoped_repo = _ScopedReEnrichRepository(repo, targets)
         pipeline = EnrichmentPipeline(

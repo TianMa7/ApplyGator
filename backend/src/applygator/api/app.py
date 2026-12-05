@@ -40,11 +40,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             api_key=app_settings.ai_api_key,
             model=app_settings.ai_model,
             base_url=app_settings.ai_base_url,
+            rpm=app_settings.ai_rpm,
         )
         decision_enricher = DecisionEnricher(
             api_key=app_settings.gemini_api_key,
             model=app_settings.decision_model,
             internship_threshold=app_settings.internship_probability_threshold,
+            rpm=app_settings.decision_rpm,
         )
         pipeline = EnrichmentPipeline(
             repository=repo,

@@ -22,6 +22,7 @@ from applygator.enricher.decision import (
     build_decision_document,
 )
 from applygator.enricher.pipeline import EnrichmentPipeline
+from applygator.enricher.ratelimit import AsyncRateLimiter
 from applygator.enricher.rules import extract_deterministic, extract_deterministic_details
 
 
@@ -960,5 +961,174 @@ async def test_hybrid_pipeline_persists_decision_and_reads_parsed_lists(repo_and
     assert summary.disciplines == ["robotics", "firmware"]
     assert summary.workplace_type == "onsite"
     assert summary.pay_min == pytest.approx(42.0)
+
+
+async def test_decision_enricher_google_genai_create_api() -> None:
+    """Verify DecisionEnricher calls `aio.decisions.create()` and parses `NoulAnswer.noul`."""
+
+    class _NoulAns:
+        def __init__(self, noul: float) -> None:
+            self.noul = noul
+            self.confidence = max(noul, 1.0 - noul)
+            self.type = "noul"
+
+    class _ChoiceAns:
+        def __init__(self, choice: str, confidence: float) -> None:
+            self.choice = choice
+            self.confidence = confidence
+            self.type = "choice"
+
+    class _Resp:
+        def __init__(self, answers: dict[str, Any]) -> None:
+            self.answers = answers
+
+    recorded_calls: list[dict[str, Any]] = []
+
+    class _CreateDecisionsAPI:
+        async def create(
+            self,
+            *,
+            model: str,
+            input: str,
+            questions: dict[str, dict[str, Any]],
+        ) -> Any:
+            recorded_calls.append({"model": model, "input": input, "questions": questions})
+            return _Resp(
+                {
+                    "is_internship": _NoulAns(0.94),
+                    "term_winter_2027": _NoulAns(0.88),
+                    "dur_4m": _NoulAns(0.81),
+                    "disc_robotics": _NoulAns(0.77),
+                    "workplace_type": _ChoiceAns("hybrid", 0.85),
+                    "mentions_pay": _NoulAns(0.10),
+                    "mentions_specific_dates": _NoulAns(0.20),
+                }
+            )
+
+    class _CreateGenAIClient:
+        def __init__(self) -> None:
+            class _Aio:
+                decisions = _CreateDecisionsAPI()
+
+            self.aio = _Aio()
+
+    enricher = DecisionEnricher(client=_CreateGenAIClient())
+    res = await enricher.evaluate(
+        title="Robotics Engineering Student - Winter 2027",
+        raw_description="4-month hybrid robotics co-op.",
+    )
+
+    assert res is not None
+    assert len(recorded_calls) == 1
+    call = recorded_calls[0]
+    assert call["model"] == "gemini-decision-1"
+    assert "Robotics Engineering Student - Winter 2027" in call["input"]
+    assert isinstance(call["questions"], dict)
+    assert len(call["questions"]) == 17
+    assert call["questions"]["is_internship"]["type"] == "noul"
+    assert "instructions" in call["questions"]["is_internship"]
+    assert call["questions"]["workplace_type"]["type"] == "choice"
+    assert set(call["questions"]["workplace_type"]["criteria"].keys()) == {
+        "onsite",
+        "hybrid",
+        "remote",
+        "unknown",
+    }
+
+    assert res.is_internship is True
+    assert res.internship_probability == pytest.approx(0.94)
+    assert res.terms == ["Winter 2027"]
+    assert res.duration_months == [4]
+    assert res.disciplines == ["robotics"]
+    assert res.workplace_type == WorkType.HYBRID
+    assert res.should_escalate_to_generative is False
+
+
+async def test_async_rate_limiter_spaces_requests_and_skips_when_disabled() -> None:
+    sleeps: list[float] = []
+    now = [100.0]
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    # Disabled limiter never sleeps
+    unlimited = AsyncRateLimiter(0.0, clock=lambda: now[0], sleep=fake_sleep)
+    assert await unlimited.acquire() == 0.0
+    assert await unlimited.acquire() == 0.0
+    assert sleeps == []
+
+    # 15 RPM -> 4.0s minimum interval
+    limiter = AsyncRateLimiter(15.0, clock=lambda: now[0], sleep=fake_sleep)
+    assert limiter.min_interval_seconds == pytest.approx(4.0)
+
+    # First call is immediate
+    assert await limiter.acquire() == pytest.approx(0.0)
+    # Simulate 1.5s elapsed during first request -> second call waits 2.5s
+    now[0] += 1.5
+    assert await limiter.acquire() == pytest.approx(2.5)
+    # Immediate third call waits full 4.0s
+    assert await limiter.acquire() == pytest.approx(4.0)
+    assert sleeps == [pytest.approx(2.5), pytest.approx(4.0)]
+
+
+async def test_enrichers_invoke_rpm_rate_limiter(repo_and_engine) -> None:
+    repo, _ = repo_and_engine
+    await repo.sync_fetch_outcome(
+        "acme",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="rpm-1",
+                    canonical_url="https://acme.example.com/jobs/rpm-1",
+                    title="Platform Specialist",
+                    raw_description="Build internal tools.",
+                )
+            ]
+        ),
+        datetime.now(UTC),
+    )
+    jobs = await repo.get_retryable_enrichment_jobs()
+
+    # Stage 2A DecisionEnricher paces each evaluate() call
+    decision_sleeps: list[float] = []
+    decision_now = [0.0]
+
+    async def fake_decision_sleep(seconds: float) -> None:
+        decision_sleeps.append(seconds)
+        decision_now[0] += seconds
+
+    decision_limiter = AsyncRateLimiter(
+        30.0, clock=lambda: decision_now[0], sleep=fake_decision_sleep
+    )
+    decision_client = _FakeGenAIClient(response=_make_decision_response(is_internship=0.8))
+    decision_enricher = DecisionEnricher(client=decision_client, rate_limiter=decision_limiter)
+    await decision_enricher.evaluate(title="Intern 1", raw_description="Details")
+    await decision_enricher.evaluate(title="Intern 2", raw_description="Details")
+    assert decision_sleeps == [pytest.approx(2.0)]
+
+    # Stage 2B AIEnricher paces each enrich_batch() call
+    ai_sleeps: list[float] = []
+    ai_now = [0.0]
+
+    async def fake_ai_sleep(seconds: float) -> None:
+        ai_sleeps.append(seconds)
+        ai_now[0] += seconds
+
+    ai_limiter = AsyncRateLimiter(20.0, clock=lambda: ai_now[0], sleep=fake_ai_sleep)
+    fake_http = _FakeHttpClient(
+        response={"choices": [{"message": {"content": json.dumps({"jobs": []})}}]}
+    )
+    ai_enricher = AIEnricher(
+        api_key="sk-test",
+        http_client=fake_http,  # type: ignore[arg-type]
+        rate_limiter=ai_limiter,
+    )
+    partial = {jobs[0].id: EnrichedFields()}
+    await ai_enricher.enrich_batch(jobs, partial)
+    await ai_enricher.enrich_batch(jobs, partial)
+    assert ai_sleeps == [pytest.approx(3.0)]
+
+
 
 

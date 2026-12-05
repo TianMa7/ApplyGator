@@ -8,6 +8,9 @@ browser_concurrency: 2
 ai_base_url: "https://api.openai.com/v1"
 ai_model: "gpt-4o-mini"
 ai_batch_size: 20
+ai_rpm: 0
+decision_model: "gemini-decision-1"
+decision_rpm: 0
 anomaly_drop_threshold: 0.8
 anomaly_min_active_jobs: 5
 expiration_missed_runs: 2

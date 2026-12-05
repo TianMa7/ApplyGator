@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from applygator.core.html import html_to_text
 from applygator.core.schemas import PositionType, WorkType
+from applygator.enricher.ratelimit import AsyncRateLimiter
 from applygator.enricher.rules import (
     normalize_ats_employment_type,
     normalize_ats_workplace_type,
@@ -48,6 +49,19 @@ class DecisionQuestion:
         if self.question_type == "choice" and self.choices:
             payload["choices"] = list(self.choices)
         return payload
+
+    def to_create_question_dict(self) -> dict[str, Any]:
+        """Serialize into the `google-genai` `decisions.create()` Question schema."""
+        if self.question_type == "choice":
+            return {
+                "type": "choice",
+                "instructions": self.question,
+                "criteria": {choice: choice for choice in self.choices},
+            }
+        return {
+            "type": "noul",
+            "instructions": self.question,
+        }
 
 
 # 17 atomic calibrated questions covering internship classification, 2027 terms,
@@ -292,7 +306,7 @@ def _parse_response_answers(response: Any) -> dict[str, Any]:
 def _parse_noul_prob(entry: Any) -> float | None:
     if isinstance(entry, (int, float)) and not isinstance(entry, bool):
         return _coerce_probability(entry)
-    raw = _extract_attr_or_key(entry, "probability", "yes_probability", "score", "p")
+    raw = _extract_attr_or_key(entry, "noul", "probability", "yes_probability", "score", "p")
     return _coerce_probability(raw)
 
 
@@ -314,12 +328,15 @@ class DecisionEnricher:
         model: str = DEFAULT_DECISION_MODEL,
         internship_threshold: float = DEFAULT_INTERNSHIP_THRESHOLD,
         max_description_chars: int = 8000,
+        rpm: float = 0.0,
+        rate_limiter: AsyncRateLimiter | None = None,
         client: Any | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._internship_threshold = internship_threshold
         self._max_description_chars = max_description_chars
+        self._rate_limiter = rate_limiter or AsyncRateLimiter(rpm)
         self._client = client
         self._sdk_missing = False
 
@@ -349,14 +366,37 @@ class DecisionEnricher:
                 "Install with optional dependency group 'decision' to enable gemini-decision-1."
             )
             return None
-        self._client = genai.Client(api_key=self._api_key)
+        self._client = genai.Client(
+            api_key=self._api_key,
+            http_options={"api_version": "v1beta"},
+        )
         return self._client
 
     async def _call_decisions(self, client: Any, document: str) -> Any:
-        questions_payload = [q.to_api_dict() for q in APPLYGATOR_QUESTIONS]
+        questions_map = {q.key: q.to_create_question_dict() for q in APPLYGATOR_QUESTIONS}
 
         aio = getattr(client, "aio", None)
         aio_decisions = getattr(aio, "decisions", None) if aio is not None else None
+        if aio_decisions is not None and hasattr(aio_decisions, "create"):
+            result = aio_decisions.create(
+                model=self._model,
+                input=document,
+                questions=questions_map,
+            )
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+        sync_decisions = getattr(client, "decisions", None)
+        if sync_decisions is not None and hasattr(sync_decisions, "create"):
+            return await asyncio.to_thread(
+                sync_decisions.create,
+                model=self._model,
+                input=document,
+                questions=questions_map,
+            )
+
+        questions_payload = [q.to_api_dict() for q in APPLYGATOR_QUESTIONS]
         if aio_decisions is not None and hasattr(aio_decisions, "decide"):
             result = aio_decisions.decide(
                 model=self._model,
@@ -367,7 +407,6 @@ class DecisionEnricher:
                 return await result
             return result
 
-        sync_decisions = getattr(client, "decisions", None)
         if sync_decisions is not None and hasattr(sync_decisions, "decide"):
             return await asyncio.to_thread(
                 sync_decisions.decide,
@@ -376,7 +415,9 @@ class DecisionEnricher:
                 questions=questions_payload,
             )
 
-        raise AttributeError("Decision client does not expose decisions.decide()")
+        raise AttributeError(
+            "Decision client does not expose decisions.create() or decisions.decide()"
+        )
 
     async def evaluate(
         self,
@@ -413,6 +454,7 @@ class DecisionEnricher:
         )
 
         try:
+            await self._rate_limiter.acquire()
             response = await self._call_decisions(client, document)
             answers = _parse_response_answers(response)
         except Exception as exc:

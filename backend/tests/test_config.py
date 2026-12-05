@@ -43,6 +43,8 @@ def test_decision_settings_defaults_and_overrides(
     assert defaults.decision_model == "gemini-decision-1"
     assert defaults.internship_probability_threshold == 0.25
     assert defaults.ai_base_url == "https://api.openai.com/v1"
+    assert defaults.ai_rpm == 0.0
+    assert defaults.decision_rpm == 0.0
 
     monkeypatch.setenv("APPLYGATOR_GEMINI_API_KEY", "test-gemini-key")
     monkeypatch.setenv("APPLYGATOR_DECISION_MODEL", "gemini-decision-2")
@@ -51,6 +53,8 @@ def test_decision_settings_defaults_and_overrides(
         "APPLYGATOR_AI_BASE_URL",
         "https://generativelanguage.googleapis.com/v1beta/openai",
     )
+    monkeypatch.setenv("APPLYGATOR_AI_RPM", "12")
+    monkeypatch.setenv("APPLYGATOR_DECISION_RPM", "15")
 
     overridden = AppSettings(_env_file=None, settings_config_path=str(empty_yaml))  # type: ignore[call-arg]
     assert overridden.gemini_api_key == "test-gemini-key"
@@ -60,6 +64,8 @@ def test_decision_settings_defaults_and_overrides(
         overridden.ai_base_url
         == "https://generativelanguage.googleapis.com/v1beta/openai"
     )
+    assert overridden.ai_rpm == 12.0
+    assert overridden.decision_rpm == 15.0
 
 
 def test_company_config_size_tier_validation(tmp_path: Path) -> None:
