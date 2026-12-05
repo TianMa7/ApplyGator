@@ -17,6 +17,7 @@ from applygator.runner.scheduler import (
     get_next_run_times,
 )
 from apscheduler.triggers.interval import IntervalTrigger
+from conftest import make_stub_decision_enricher
 
 
 def _make_company(
@@ -37,7 +38,11 @@ def _make_company(
 
 
 def _make_orchestrator(repo) -> SyncOrchestrator:
-    pipeline = EnrichmentPipeline(repository=repo, ai_enricher=AIEnricher(api_key=None))
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
+    )
     return SyncOrchestrator(
         repository=repo,
         enrichment=pipeline,

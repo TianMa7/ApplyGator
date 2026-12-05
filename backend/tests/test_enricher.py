@@ -11,7 +11,6 @@ from applygator.core.schemas import (
     EnrichedFields,
     EnrichmentStatus,
     FetchOutcome,
-    PositionType,
     RawJob,
     WorkType,
 )
@@ -23,75 +22,41 @@ from applygator.enricher.decision import (
 )
 from applygator.enricher.pipeline import EnrichmentPipeline
 from applygator.enricher.ratelimit import AsyncRateLimiter
-from applygator.enricher.rules import extract_deterministic, extract_deterministic_details
+from applygator.enricher.rules import (
+    extract_deterministic_details,
+    is_ats_internship,
+    normalize_ats_workplace_type,
+)
 
 
-def test_extract_intern_remote_with_duration() -> None:
-    fields = extract_deterministic(
-        title="Software Engineer Intern",
-        raw_description="Join our remote team for a 12-week summer internship.",
-        location="Remote (US)",
-    )
-    assert fields.role == "Software Engineering"
-    assert fields.position_type == PositionType.INTERN
-    assert fields.work_type == WorkType.REMOTE
-    assert fields.duration == "12-week"
+def test_ats_helpers_and_html_sanitization() -> None:
+    assert is_ats_internship("intern") is True
+    assert is_ats_internship("Co-op Student") is True
+    assert is_ats_internship("full_time") is False
+    assert is_ats_internship(None) is False
 
+    assert normalize_ats_workplace_type("Hybrid") == WorkType.HYBRID
+    assert normalize_ats_workplace_type("on-site") == WorkType.ONSITE
+    assert normalize_ats_workplace_type("remote") == WorkType.REMOTE
+    assert normalize_ats_workplace_type(None) is None
 
-def test_extract_new_grad_hybrid() -> None:
-    fields = extract_deterministic(
-        title="New Grad Machine Learning Engineer",
-        raw_description="This is a hybrid role in San Francisco.",
-        location="San Francisco, CA",
-    )
-    assert fields.role == "ML / AI"
-    assert fields.position_type == PositionType.NEW_GRAD
-    assert fields.work_type == WorkType.HYBRID
-
-
-def test_extract_full_time_onsite() -> None:
-    fields = extract_deterministic(
-        title="Backend Engineer",
-        raw_description="Full-time on-site position building distributed systems.",
-        location="Seattle, WA",
-    )
-    assert fields.role == "Backend"
-    assert fields.position_type == PositionType.FULL_TIME
-    assert fields.work_type == WorkType.ONSITE
-
-
-def test_extract_strips_html_tags_and_script_noise() -> None:
-    fields = extract_deterministic(
+    det = extract_deterministic_details(
         title="<b>Backend</b> Engineer",
         raw_description=(
-            '<div class="remote-banner" data-mode="hybrid">'
-            "<script>const job = {type: 'intern', work: 'remote'};</script>"
-            "<style>.hybrid { display: none; }</style>"
-            "<p>Full-time in-office role building APIs.</p>"
+            '<div class="pay-banner">'
+            "<script>const pay = '$999/hr';</script>"
+            "<p>Hourly range: $40 - $48/hr USD.</p>"
             "</div>"
         ),
         location="<span>Seattle, WA</span>",
+        workplace_type="on-site",
     )
-    assert fields.role == "Backend"
-    assert fields.position_type == PositionType.FULL_TIME
-    assert fields.work_type == WorkType.ONSITE
-    assert fields.location == "Seattle, WA"
-
-
-def test_extract_decodes_entity_encoded_html() -> None:
-    fields = extract_deterministic(
-        title="Machine&nbsp;Learning &amp; Data Engineer",
-        raw_description=(
-            "&lt;p&gt;16-week co&#45;op working &lt;strong&gt;remote&lt;/strong&gt; "
-            "with our research team.&lt;/p&gt;"
-        ),
-        location="Toronto &amp; Remote",
-    )
-    assert fields.role == "ML / AI"
-    assert fields.position_type == PositionType.INTERN
-    assert fields.work_type == WorkType.REMOTE
-    assert fields.duration == "16-week"
-    assert fields.location == "Toronto & Remote"
+    assert det.location == "Seattle, WA"
+    assert det.workplace_type == WorkType.ONSITE
+    assert det.pay_min == 40.0
+    assert det.pay_max == 48.0
+    assert det.pay_currency == "USD"
+    assert det.pay_period == "hour"
 
 
 class _FakeHttpClient:
@@ -136,8 +101,7 @@ async def test_ai_enricher_skips_when_no_api_key(repo_and_engine) -> None:
 
     partial = {
         jobs[0].id: EnrichedFields(
-            position_type=PositionType.UNKNOWN,
-            work_type=WorkType.UNKNOWN,
+            workplace_type=WorkType.UNKNOWN,
         )
     }
     assert not enricher.is_enabled
@@ -181,25 +145,27 @@ async def test_ai_enricher_batches_and_preserves_deterministic_fields(
         "jobs": [
             {
                 "id": job1.id,
-                "role": "Infra / SRE",
-                "position_type": "full_time",
-                "work_type": "hybrid",
-                "duration": None,
+                "workplace_type": "hybrid",
                 "location": "Should Not Overwrite",
+                "pay_min": 42.0,
+                "pay_max": 48.0,
+                "pay_currency": "USD",
+                "pay_period": "hour",
+                "pay_raw": "$42-$48/hr",
             },
             {
                 "id": job2.id,
-                "role": "Frontend",  # deterministic already set Backend -> must be preserved
-                "position_type": "full_time",
-                "work_type": "remote",
-                "duration": "6 months",
+                "workplace_type": "remote",
                 "location": None,
+                "pay_min": 99.0,  # existing pay must be preserved
+                "pay_max": 120.0,
+                "pay_currency": "USD",
+                "pay_period": "hour",
+                "pay_raw": "$99-$120/hr",
             },
             {
                 "id": 999999,
-                "role": "Ignored",
-                "position_type": "invalid_enum",
-                "work_type": "invalid_enum",
+                "workplace_type": "invalid_enum",
             },
         ]
     }
@@ -222,8 +188,20 @@ async def test_ai_enricher_batches_and_preserves_deterministic_fields(
     )
 
     partial = {
-        job1.id: extract_deterministic(job1.title, job1.raw_description, job1.location),
-        job2.id: extract_deterministic(job2.title, job2.raw_description, job2.location),
+        job1.id: extract_deterministic_details(
+            job1.title, job1.raw_description, job1.location
+        ).to_enriched_fields(),
+        job2.id: extract_deterministic_details(
+            job2.title,
+            job2.raw_description,
+            job2.location,
+            workplace_type="onsite",
+            pay_min=45.0,
+            pay_max=55.0,
+            pay_currency="CAD",
+            pay_period="hour",
+            pay_raw="CAD $45-$55/hr",
+        ).to_enriched_fields(),
     }
     merged = await enricher.enrich_batch([job1, job2], partial)
 
@@ -233,20 +211,19 @@ async def test_ai_enricher_batches_and_preserves_deterministic_fields(
     assert call["kwargs"]["headers"]["Authorization"] == "Bearer sk-test-key"
     user_payload = json.loads(call["json_body"]["messages"][1]["content"])
     assert len(user_payload["jobs"]) == 2
-    # HTML was stripped from description sent to AI
     assert "<p>" not in user_payload["jobs"][0]["description"]
     assert "<b>" not in user_payload["jobs"][0]["description"]
 
-    assert merged[job1.id].role == "Infra / SRE"
-    assert merged[job1.id].position_type == PositionType.FULL_TIME
-    assert merged[job1.id].work_type == WorkType.HYBRID
+    assert merged[job1.id].workplace_type == WorkType.HYBRID
     assert merged[job1.id].location == "Austin, TX"
+    assert merged[job1.id].pay_min == 42.0
+    assert merged[job1.id].pay_max == 48.0
+    assert merged[job1.id].pay_currency == "USD"
 
-    # Deterministic role "Backend" was preserved over AI suggestion "Frontend"
-    assert merged[job2.id].role == "Backend"
-    assert merged[job2.id].position_type == PositionType.FULL_TIME
-    assert merged[job2.id].work_type == WorkType.REMOTE
-    assert merged[job2.id].duration == "6 months"
+    # Existing ATS workplace_type & pay were preserved over AI suggestions
+    assert merged[job2.id].workplace_type == WorkType.ONSITE
+    assert merged[job2.id].pay_min == 45.0
+    assert merged[job2.id].pay_currency == "CAD"
 
 
 async def test_ai_enricher_raises_on_malformed_response(repo_and_engine) -> None:
@@ -273,7 +250,7 @@ async def test_ai_enricher_raises_on_malformed_response(repo_and_engine) -> None
         await enricher.enrich_batch(jobs, {jobs[0].id: EnrichedFields()})
 
 
-async def test_pipeline_ai_outage_persists_deterministic_and_retries_cleanly(
+async def test_pipeline_ai_outage_persists_decision_and_retries_cleanly(
     repo_and_engine,
 ) -> None:
     repo, _ = repo_and_engine
@@ -281,20 +258,20 @@ async def test_pipeline_ai_outage_persists_deterministic_and_retries_cleanly(
         "acme",
         FetchOutcome(
             jobs=[
-                # Fully resolved by deterministic rules (does NOT need AI)
+                # Internship with pay already in description -> does NOT escalate to Stage 2B
                 RawJob(
                     external_job_id="det-complete",
                     canonical_url="https://acme.example.com/jobs/det-complete",
                     title="Software Engineer Intern",
-                    raw_description="12-week remote summer internship.",
+                    raw_description="12-week remote summer internship paying $45/hr.",
                     location="Remote",
                 ),
-                # Partially resolved (role=Backend, position_type=FULL_TIME, work_type=UNKNOWN)
+                # Internship mentioning pay without parseable range -> escalates to Stage 2B
                 RawJob(
                     external_job_id="needs-ai",
                     canonical_url="https://acme.example.com/jobs/needs-ai",
-                    title="Backend Engineer",
-                    raw_description="Full-time distributed systems role.",
+                    title="Backend Intern",
+                    raw_description="Competitive hourly compensation discussed in interviews.",
                     location="Seattle, WA",
                 ),
             ]
@@ -307,31 +284,55 @@ async def test_pipeline_ai_outage_persists_deterministic_and_retries_cleanly(
     det_id = by_ext["det-complete"].id
     ambig_id = by_ext["needs-ai"].id
 
-    # Cycle 1: AI outage
+    def _router(doc: str) -> dict[str, Any]:
+        if "Software Engineer Intern" in doc:
+            return _make_decision_response(
+                is_internship=0.95,
+                term_summer_2027=0.88,
+                dur_4m=0.85,
+                disc_software=0.90,
+                workplace_choice="remote",
+                workplace_conf=0.92,
+                mentions_pay=0.90,
+            )
+        return _make_decision_response(
+            is_internship=0.93,
+            term_summer_2027=0.82,
+            dur_4m=0.80,
+            disc_software=0.85,
+            mentions_pay=0.75,
+        )
+
+    decision_enricher = DecisionEnricher(client=_FakeGenAIClient(response_fn=_router))
+
+    # Cycle 1: Stage 2B AI outage
     failing_http = _FakeHttpClient(error=RuntimeError("503 Service Unavailable"))
     failing_ai = AIEnricher(api_key="sk-test", http_client=failing_http)  # type: ignore[arg-type]
-    pipeline_outage = EnrichmentPipeline(repository=repo, ai_enricher=failing_ai, batch_size=20)
+    pipeline_outage = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=failing_ai,
+        decision_enricher=decision_enricher,
+        batch_size=20,
+    )
 
     processed_1 = await pipeline_outage.run()
     assert processed_1 == 2
     assert len(failing_http.calls) == 1
 
-    # Deterministic-complete job is DONE with all fields persisted
+    # Non-escalated job is DONE with Stage 2A + Stage 1 pay fields persisted
     det_after_outage = await repo.get_job(det_id)
     assert det_after_outage is not None
     assert det_after_outage.enrichment_status == EnrichmentStatus.DONE
-    assert det_after_outage.role == "Software Engineering"
-    assert det_after_outage.position_type == PositionType.INTERN
-    assert det_after_outage.work_type == WorkType.REMOTE
-    assert det_after_outage.duration == "12-week"
+    assert det_after_outage.is_internship is True
+    assert det_after_outage.workplace_type == "remote"
+    assert det_after_outage.pay_min == 45.0
 
-    # Ambiguous job STILL has its deterministic fields persisted, and is FAILED (retryable)
+    # Escalated job has Stage 2A decision fields persisted, and is FAILED (retryable)
     ambig_after_outage = await repo.get_job(ambig_id)
     assert ambig_after_outage is not None
     assert ambig_after_outage.enrichment_status == EnrichmentStatus.FAILED
-    assert ambig_after_outage.role == "Backend"
-    assert ambig_after_outage.position_type == PositionType.FULL_TIME
-    assert ambig_after_outage.work_type == WorkType.UNKNOWN
+    assert ambig_after_outage.is_internship is True
+    assert ambig_after_outage.workplace_type is None
 
     # Cycle 2: AI recovers and retries only the FAILED job
     recovered_http = _FakeHttpClient(
@@ -344,11 +345,13 @@ async def test_pipeline_ai_outage_persists_deterministic_and_retries_cleanly(
                                 "jobs": [
                                     {
                                         "id": ambig_id,
-                                        "role": "Backend",
-                                        "position_type": "full_time",
-                                        "work_type": "hybrid",
-                                        "duration": None,
+                                        "workplace_type": "hybrid",
                                         "location": None,
+                                        "pay_min": 40.0,
+                                        "pay_max": 50.0,
+                                        "pay_currency": "USD",
+                                        "pay_period": "hour",
+                                        "pay_raw": "$40-$50/hr",
                                     }
                                 ]
                             }
@@ -360,7 +363,10 @@ async def test_pipeline_ai_outage_persists_deterministic_and_retries_cleanly(
     )
     recovered_ai = AIEnricher(api_key="sk-test", http_client=recovered_http)  # type: ignore[arg-type]
     pipeline_recovered = EnrichmentPipeline(
-        repository=repo, ai_enricher=recovered_ai, batch_size=20
+        repository=repo,
+        ai_enricher=recovered_ai,
+        decision_enricher=decision_enricher,
+        batch_size=20,
     )
 
     processed_2 = await pipeline_recovered.run()
@@ -370,32 +376,24 @@ async def test_pipeline_ai_outage_persists_deterministic_and_retries_cleanly(
     ambig_after_retry = await repo.get_job(ambig_id)
     assert ambig_after_retry is not None
     assert ambig_after_retry.enrichment_status == EnrichmentStatus.DONE
-    assert ambig_after_retry.role == "Backend"
-    assert ambig_after_retry.position_type == PositionType.FULL_TIME
-    assert ambig_after_retry.work_type == WorkType.HYBRID
+    assert ambig_after_retry.workplace_type == "hybrid"
+    assert ambig_after_retry.pay_min == 40.0
 
     # Cycle 3: nothing left to enrich
     assert await pipeline_recovered.run() == 0
 
 
 # ---------------------------------------------------------------------------
-# Wave 4 Track 4B: Deterministic rules upgrade, DecisionEnricher, Hybrid Pipeline
+# Stage 1 ATS/pay extraction, Fail-Fast DecisionEnricher, Hybrid Pipeline
 # ---------------------------------------------------------------------------
 
 
-def test_deterministic_terms_durations_and_pay_ranges() -> None:
+def test_deterministic_pay_ranges_and_currency() -> None:
     det = extract_deterministic_details(
         title="Robotics Software Intern (Winter/Summer 2027)",
-        raw_description=(
-            "<p>Available for 4 or 8 months (also open to 12-16 months co-op). "
-            "Also hiring for Fall 2027. Compensation: CAD $32.50 - $44/hr.</p>"
-        ),
+        raw_description="<p>Compensation: CAD $32.50 - $44/hr.</p>",
         location="Waterloo, ON",
     )
-    assert det.is_internship is True
-    assert det.position_type == PositionType.INTERN
-    assert det.terms == ["Winter 2027", "Summer 2027", "Fall 2027"]
-    assert det.duration_months == [4, 8, 12, 16]
     assert det.pay_min == 32.5
     assert det.pay_max == 44.0
     assert det.pay_currency == "CAD"
@@ -418,13 +416,9 @@ def test_deterministic_yearly_pay_k_and_usd() -> None:
 def test_deterministic_preserves_ats_structured_fields() -> None:
     det = extract_deterministic_details(
         title="Engineering Associate",
-        # Description has conflicting keywords and pay numbers that must NOT overwrite ATS
-        raw_description=(
-            "Full-time remote opportunity. Some interns earn $25-$30/hr. "
-            "Autumn 2027 cohort available for 8-month term."
-        ),
+        # Description has conflicting pay numbers that must NOT overwrite ATS
+        raw_description="Some interns earn $25-$30/hr.",
         location="Toronto, ON",
-        employment_type="intern",
         workplace_type="onsite",
         pay_min=42.0,
         pay_max=50.0,
@@ -432,16 +426,12 @@ def test_deterministic_preserves_ats_structured_fields() -> None:
         pay_period="hour",
         pay_raw="CAD 42-50/hr (ATS)",
     )
-    assert det.position_type == PositionType.INTERN
-    assert det.is_internship is True
-    assert det.work_type == WorkType.ONSITE
+    assert det.workplace_type == WorkType.ONSITE
     assert det.pay_min == 42.0
     assert det.pay_max == 50.0
     assert det.pay_currency == "CAD"
     assert det.pay_period == "hour"
     assert det.pay_raw == "CAD 42-50/hr (ATS)"
-    assert det.terms == ["Fall 2027"]
-    assert det.duration_months == [8]
 
 
 class _FakeDecisionsAPI:
@@ -664,18 +654,20 @@ async def test_decision_enricher_multilabel_and_workplace_rules() -> None:
     assert res_low.workplace_type is None
 
 
-async def test_decision_enricher_disabled_and_error_degradation() -> None:
-    disabled = DecisionEnricher(api_key=None)
-    assert not disabled.is_enabled
-    assert await disabled.evaluate(title="Intern", raw_description="Details") is None
+async def test_decision_enricher_fails_fast_when_unconfigured_or_errored() -> None:
+    unconfigured = DecisionEnricher(api_key=None)
+    with pytest.raises(RuntimeError, match="APPLYGATOR_GEMINI_API_KEY"):
+        await unconfigured.evaluate(title="Intern", raw_description="Details")
 
     failing_client = _FakeGenAIClient(error=RuntimeError("429 Too Many Requests"))
     failing_enricher = DecisionEnricher(client=failing_client)
-    assert await failing_enricher.evaluate(title="Intern", raw_description="Details") is None
+    with pytest.raises(RuntimeError, match="429 Too Many Requests"):
+        await failing_enricher.evaluate(title="Intern", raw_description="Details")
 
     malformed_client = _FakeGenAIClient(response={"unexpected": "payload"})
     malformed_enricher = DecisionEnricher(client=malformed_client)
-    assert await malformed_enricher.evaluate(title="Intern", raw_description="Details") is None
+    with pytest.raises(ValueError, match="missing recognized answers"):
+        await malformed_enricher.evaluate(title="Intern", raw_description="Details")
 
 
 async def test_hybrid_pipeline_stage2b_routing(repo_and_engine) -> None:
@@ -763,18 +755,17 @@ async def test_hybrid_pipeline_stage2b_routing(repo_and_engine) -> None:
         "jobs": [
             {
                 "id": by_ext["esc-pay"].id,
-                "role": "Robotics",
-                "position_type": "intern",
-                "work_type": "hybrid",
-                "duration": "4 months",
+                "workplace_type": "hybrid",
                 "location": None,
+                "pay_min": 42.0,
+                "pay_max": 48.0,
+                "pay_currency": "CAD",
+                "pay_period": "hour",
+                "pay_raw": "CAD $42-$48/hr",
             },
             {
                 "id": by_ext["esc-dates"].id,
-                "role": "Mechatronics",
-                "position_type": "intern",
-                "work_type": "onsite",
-                "duration": "4 months",
+                "workplace_type": "onsite",
                 "location": None,
             },
         ]
@@ -806,12 +797,12 @@ async def test_hybrid_pipeline_stage2b_routing(repo_and_engine) -> None:
     fw_job = await repo.get_job(by_ext["skip-has-pay"].id)
     assert fw_job is not None
     assert fw_job.enrichment_status == EnrichmentStatus.DONE
-    assert fw_job.role == "Firmware"
-    assert fw_job.work_type == WorkType.ONSITE
-    assert fw_job.position_type == PositionType.INTERN
+    assert fw_job.disciplines == ["firmware"]
+    assert fw_job.workplace_type == "onsite"
+    assert fw_job.is_internship is True
 
 
-async def test_hybrid_pipeline_graceful_fallback_on_decision_error(repo_and_engine) -> None:
+async def test_hybrid_pipeline_raises_and_marks_failed_on_decision_error(repo_and_engine) -> None:
     repo, _ = repo_and_engine
     await repo.sync_fetch_outcome(
         "acme",
@@ -831,34 +822,11 @@ async def test_hybrid_pipeline_graceful_fallback_on_decision_error(repo_and_engi
     jobs = await repo.get_retryable_enrichment_jobs()
     job_id = jobs[0].id
 
-    # DecisionEnricher raises an API error -> pipeline degrades to Stage 2B fallback
+    # DecisionEnricher raises an API error -> pipeline fails fast, marks job FAILED, no Stage 2B
     failing_decision = DecisionEnricher(
         client=_FakeGenAIClient(error=RuntimeError("503 Decision API unavailable"))
     )
-    fake_http = _FakeHttpClient(
-        response={
-            "choices": [
-                {
-                    "message": {
-                        "content": json.dumps(
-                            {
-                                "jobs": [
-                                    {
-                                        "id": job_id,
-                                        "role": "Infra / SRE",
-                                        "position_type": "full_time",
-                                        "work_type": "remote",
-                                        "duration": None,
-                                        "location": None,
-                                    }
-                                ]
-                            }
-                        )
-                    }
-                }
-            ]
-        }
-    )
+    fake_http = _FakeHttpClient(error=AssertionError("Stage 2B must not run on Decision error"))
     ai_enricher = AIEnricher(api_key="sk-test", http_client=fake_http)  # type: ignore[arg-type]
     pipeline = EnrichmentPipeline(
         repository=repo,
@@ -867,15 +835,13 @@ async def test_hybrid_pipeline_graceful_fallback_on_decision_error(repo_and_engi
         decision_enricher=failing_decision,
     )
 
-    processed = await pipeline.run()
-    assert processed == 1
-    assert len(fake_http.calls) == 1
+    with pytest.raises(RuntimeError, match="503 Decision API unavailable"):
+        await pipeline.run()
+    assert fake_http.calls == []
 
     updated = await repo.get_job(job_id)
     assert updated is not None
-    assert updated.enrichment_status == EnrichmentStatus.DONE
-    assert updated.role == "Infra / SRE"
-    assert updated.work_type == WorkType.REMOTE
+    assert updated.enrichment_status == EnrichmentStatus.FAILED
 
 
 async def test_hybrid_pipeline_persists_decision_and_reads_parsed_lists(repo_and_engine) -> None:

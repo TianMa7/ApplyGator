@@ -10,7 +10,6 @@ from applygator.enricher.decision import (
 from applygator.enricher.pipeline import EnrichmentPipeline
 from applygator.enricher.rules import (
     DeterministicExtraction,
-    extract_deterministic,
     extract_deterministic_details,
 )
 
@@ -22,6 +21,5 @@ __all__ = [
     "DecisionResult",
     "DeterministicExtraction",
     "EnrichmentPipeline",
-    "extract_deterministic",
     "extract_deterministic_details",
 ]

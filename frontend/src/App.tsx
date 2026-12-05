@@ -23,7 +23,6 @@ import {
   JOB_STATUS_OPTIONS,
   formatDate,
   formatDisciplineLabel,
-  formatEnumLabel,
   formatPayRange,
   formatWorkplaceLabel,
 } from "./utils/formatters";
@@ -54,9 +53,7 @@ export function App() {
   const [healthAlertCount, setHealthAlertCount] = useState(0);
 
   const debouncedSearch = useDebouncedValue(filters.search.trim(), 250);
-  const debouncedRole = useDebouncedValue(filters.role.trim(), 250);
   const debouncedLocation = useDebouncedValue(filters.location.trim(), 250);
-  const debouncedDuration = useDebouncedValue(filters.duration.trim(), 250);
   const debouncedPayMin = useDebouncedValue(filters.payMin.trim(), 250);
 
   const handleRunFinished = useCallback(() => {
@@ -134,11 +131,7 @@ export function App() {
       const res = await listJobs({
         query: {
           company_id: filters.companyId || undefined,
-          role: debouncedRole || undefined,
-          position_type: filters.positionType || undefined,
-          work_type: filters.workType || undefined,
           location: debouncedLocation || undefined,
-          duration: debouncedDuration || undefined,
           status: filters.status || undefined,
           is_saved: isSavedParam,
           search: debouncedSearch || undefined,
@@ -182,8 +175,6 @@ export function App() {
     }
   }, [
     filters.companyId,
-    filters.positionType,
-    filters.workType,
     filters.status,
     filters.isSaved,
     filters.activeMode,
@@ -196,9 +187,7 @@ export function App() {
     filters.sizeTiers,
     filters.payPeriod,
     debouncedSearch,
-    debouncedRole,
     debouncedLocation,
-    debouncedDuration,
     debouncedPayMin,
     limit,
     offset,
@@ -369,7 +358,7 @@ export function App() {
           ) : (
             <section className={`job-list ${jobsLoading ? "job-list--loading" : ""}`}>
               {jobs.map((job) => {
-                const workplaceLabel = formatWorkplaceLabel(job.workplace_type, job.work_type);
+                const workplaceLabel = formatWorkplaceLabel(job.workplace_type);
                 const payLabel = formatPayRange(job);
                 const sizeTier = companySizeTierById.get(job.company_id);
                 const isExpired = job.is_active === false || job.company_state === "expired";
@@ -411,12 +400,8 @@ export function App() {
                       <div className="job-meta job-meta--spaced">
                         <strong>{companyNameById.get(job.company_id) ?? job.company_id}</strong>
                         {sizeTier && <span className="pill pill--size-tier">{sizeTier}</span>}
-                        {job.role && <span> · {job.role}</span>}
                         <span> · {job.location ?? "Location TBD"}</span>
                         {workplaceLabel && <span> · {workplaceLabel}</span>}
-                        {!job.is_internship && job.position_type && (
-                          <span> · {formatEnumLabel(job.position_type, "Position TBD")}</span>
-                        )}
                         {job.posted_date && <span> · Posted {formatDate(job.posted_date)}</span>}
                       </div>
 

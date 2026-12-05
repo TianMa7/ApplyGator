@@ -40,15 +40,6 @@ class WorkType(StrEnum):
     UNKNOWN = "unknown"
 
 
-class PositionType(StrEnum):
-    INTERN = "intern"
-    NEW_GRAD = "new_grad"
-    FULL_TIME = "full_time"
-    CONTRACT = "contract"
-    PART_TIME = "part_time"
-    UNKNOWN = "unknown"
-
-
 class RawJob(BaseModel):
     """Raw job posting produced by a fetcher prior to enrichment."""
 
@@ -88,13 +79,10 @@ class FetchOutcome(BaseModel):
 
 
 class EnrichedFields(BaseModel):
-    """Normalized fields produced by rules and/or AI enrichment."""
+    """Normalized fields produced by enrichment."""
 
-    role: str | None = None
-    position_type: PositionType | None = None
-    work_type: WorkType | None = None
-    duration: str | None = None
     location: str | None = None
+    workplace_type: WorkType | None = None
     is_internship: bool | None = None
     internship_probability: float | None = None
     internship_terms: list[str] = Field(default_factory=list)
@@ -139,11 +127,7 @@ class JobSummary(BaseModel):
     external_job_id: str | None
     canonical_url: str
     title: str
-    role: str | None
-    position_type: PositionType | None
     location: str | None
-    work_type: WorkType | None
-    duration: str | None
     posted_date: datetime | None
     first_seen_at: datetime
     last_seen_at: datetime
@@ -191,11 +175,7 @@ class JobFilterParams(BaseModel):
     """Server-side query filters for job listings."""
 
     company_id: str | None = None
-    role: str | None = None
-    position_type: PositionType | None = None
-    work_type: WorkType | None = None
     location: str | None = None
-    duration: str | None = None
     company_state: JobCompanyState | None = JobCompanyState.ACTIVE
     status: JobUserStatus | None = None
     is_saved: bool | None = None

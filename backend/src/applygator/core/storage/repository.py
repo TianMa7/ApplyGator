@@ -25,6 +25,7 @@ from applygator.core.schemas import (
     JobSummary,
     JobUserUpdate,
     RawJob,
+    WorkType,
 )
 from applygator.core.storage.models import Company, FetchRun, Job
 
@@ -349,18 +350,8 @@ class StorageRepository:
                 conditions.append(Job.company_id == effective_filters.company_id)
             if company_ids is not None:
                 conditions.append(Job.company_id.in_(company_ids))
-            if effective_filters.role is not None:
-                conditions.append(Job.role.ilike(f"%{effective_filters.role}%"))
-            if effective_filters.position_type is not None:
-                conditions.append(
-                    Job.position_type == effective_filters.position_type.value
-                )
-            if effective_filters.work_type is not None:
-                conditions.append(Job.work_type == effective_filters.work_type.value)
             if effective_filters.location is not None:
                 conditions.append(Job.location.ilike(f"%{effective_filters.location}%"))
-            if effective_filters.duration is not None:
-                conditions.append(Job.duration.ilike(f"%{effective_filters.duration}%"))
 
             if company_state_explicit:
                 if effective_filters.company_state is not None:
@@ -382,7 +373,7 @@ class StorageRepository:
                     or_(
                         Job.title.ilike(pattern),
                         Job.location.ilike(pattern),
-                        Job.role.ilike(pattern),
+                        Job.department.ilike(pattern),
                     )
                 )
 
@@ -515,16 +506,14 @@ class StorageRepository:
                 job = await session.get(Job, job_id)
                 if job is None:
                     return
-                if fields.role is not None:
-                    job.role = fields.role
-                if fields.position_type is not None:
-                    job.position_type = fields.position_type.value
-                if fields.work_type is not None:
-                    job.work_type = fields.work_type.value
-                if fields.duration is not None:
-                    job.duration = fields.duration
                 if fields.location is not None and not job.location:
                     job.location = fields.location
+                if (
+                    fields.workplace_type is not None
+                    and fields.workplace_type != WorkType.UNKNOWN
+                    and job.workplace_type is None
+                ):
+                    job.workplace_type = fields.workplace_type.value
                 job.enrichment_status = status.value
 
     async def apply_decision_enrichment(

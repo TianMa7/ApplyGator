@@ -185,19 +185,17 @@ class _OfflineEdgeRouter:
             enriched_items.append(
                 {
                     "id": item["id"],
-                    "role": known.get("role") or "Product & Design",
-                    "position_type": (
-                        known.get("position_type")
-                        if known.get("position_type") not in (None, "unknown")
-                        else "full_time"
-                    ),
-                    "work_type": (
-                        known.get("work_type")
-                        if known.get("work_type") not in (None, "unknown")
+                    "workplace_type": (
+                        known.get("workplace_type")
+                        if known.get("workplace_type") not in (None, "unknown")
                         else "hybrid"
                     ),
-                    "duration": known.get("duration"),
                     "location": item.get("location") or "San Francisco, CA",
+                    "pay_min": known.get("pay_min") or 42.0,
+                    "pay_max": known.get("pay_max") or 48.0,
+                    "pay_currency": known.get("pay_currency") or "USD",
+                    "pay_period": known.get("pay_period") or "hour",
+                    "pay_raw": "$42-$48/hr",
                 }
             )
         return {
@@ -309,6 +307,50 @@ class _OfflineEdgeRouter:
         monkeypatch.setattr(PlaywrightBrowserBackend, "_fetch_html_impl", _fake_browser_fetch)
 
 
+class _E2EDecisionsAPI:
+    async def create(
+        self,
+        *,
+        model: str,
+        input: str,
+        questions: dict[str, Any],
+    ) -> dict[str, Any]:
+        lowered = input.lower()
+        is_intern = 0.92 if ("intern" in lowered or "co-op" in lowered) else 0.05
+        workplace = (
+            "remote"
+            if "remote" in lowered
+            else "hybrid"
+            if "hybrid" in lowered
+            else "onsite"
+            if "on-site" in lowered or "onsite" in lowered
+            else "unknown"
+        )
+        return {
+            "answers": {
+                "is_internship": {"probability": is_intern},
+                "term_summer_2027": {"probability": 0.85 if is_intern >= 0.5 else 0.0},
+                "dur_4m": {"probability": 0.85 if is_intern >= 0.5 else 0.0},
+                "disc_software": {"probability": 0.85 if "software" in lowered else 0.1},
+                "disc_robotics": {"probability": 0.88 if "robotics" in lowered else 0.05},
+                "workplace_type": {
+                    "choice": workplace,
+                    "confidence": 0.90 if workplace != "unknown" else 0.40,
+                },
+                "mentions_pay": {"probability": 0.75 if is_intern >= 0.5 else 0.10},
+                "mentions_specific_dates": {"probability": 0.10},
+            }
+        }
+
+
+class _E2EGenAIClient:
+    def __init__(self) -> None:
+        class _Aio:
+            decisions = _E2EDecisionsAPI()
+
+        self.aio = _Aio()
+
+
 @asynccontextmanager
 async def _app_session(
     tmp_path: Path,
@@ -330,6 +372,7 @@ async def _app_session(
     )
     app = create_app(settings=settings)
     async with app.router.lifespan_context(app):
+        app.state.decision_enricher._client = _E2EGenAIClient()
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             yield app, client
@@ -399,7 +442,7 @@ async def test_multi_provider_ingestion_and_enrichment_seam(
         gh_backend = by_title["Senior Backend Engineer & Distributed Systems"]
         gh_posted = datetime.fromisoformat(gh_backend["posted_date"])
         assert gh_posted.replace(tzinfo=UTC) == datetime(2025, 1, 20, 14, 0, 0, tzinfo=UTC)
-        assert gh_backend["role"] == "Backend"
+        assert gh_backend["is_internship"] is False
 
         wd_platform = by_title["Senior Software Engineer, Platform & Infra"]
         assert wd_platform["company_id"] == "acme_workday"
@@ -413,23 +456,15 @@ async def test_multi_provider_ingestion_and_enrichment_seam(
         assert "__NOISE__" not in wd_detail["raw_description"]
         assert "&amp;" not in wd_detail["raw_description"]
 
-        # Deterministic rules extracted position_type, work_type, and duration; AI filled role
+        # Stage 2A decision + Stage 2B AI populated internship, workplace, disciplines, and pay
         gh_intern = by_title["Software Engineering Intern (Summer 2026)"]
-        assert gh_intern["position_type"] == "intern"
-        assert gh_intern["work_type"] == "remote"
-        assert gh_intern["duration"] == "12-week"
-        assert gh_intern["role"] == "Product & Design"
+        assert gh_intern["is_internship"] is True
+        assert gh_intern["workplace_type"] == "remote"
+        assert gh_intern["duration_months"] == [4]
+        assert gh_intern["pay_min"] == 42.0
 
-        # Deterministic rule extracted role for Frontend / ML / Software Engineering titles
-        assert by_title["Machine Learning Engineer"]["role"] == "ML / AI"
-        assert by_title["Frontend Engineer (React)"]["role"] == "Frontend"
-        assert by_title["Robotics Software Engineer & Perception"]["role"] == "Software Engineering"
-
-        # Ambiguous job populated by mocked AI response
-        gh_designer = by_title["Product Designer"]
-        assert gh_designer["role"] == "Product & Design"
-        assert gh_designer["position_type"] == "full_time"
-        assert gh_designer["work_type"] == "hybrid"
+        assert "robotics" in by_title["Robotics Software Engineer & Perception"]["disciplines"]
+        assert by_title["Product Designer"]["is_internship"] is False
 
         # Verify HTML tags/scripts stripped cleanly on persisted job descriptions
         ashby_infra = by_title["Staff Infrastructure Engineer"]
@@ -459,26 +494,22 @@ async def test_ai_outage_preservation_and_retry_seam(
         assert first_jobs["total"] == 6
         by_title = {item["title"]: item for item in first_jobs["items"]}
 
-        # Deterministic fields persisted even during AI outage, while ambiguous jobs stay retryable
+        # Stage 2A decision fields persisted during Stage 2B outage; escalated intern stays FAILED
         gh_intern = by_title["Software Engineering Intern (Summer 2026)"]
-        assert gh_intern["position_type"] == "intern"
-        assert gh_intern["work_type"] == "remote"
-        assert gh_intern["duration"] == "12-week"
+        assert gh_intern["is_internship"] is True
+        assert gh_intern["workplace_type"] == "remote"
         assert gh_intern["enrichment_status"] == EnrichmentStatus.FAILED.value
 
         gh_backend = by_title["Senior Backend Engineer & Distributed Systems"]
-        assert gh_backend["role"] == "Backend"  # deterministic rule persisted
+        assert gh_backend["is_internship"] is False
         assert gh_backend["enrichment_status"] == EnrichmentStatus.DONE.value
 
         lever_ml = by_title["Machine Learning Engineer"]
-        assert lever_ml["role"] == "ML / AI"  # deterministic rule persisted
+        assert lever_ml["is_internship"] is False
         assert lever_ml["enrichment_status"] == EnrichmentStatus.DONE.value
 
-        gh_designer = by_title["Product Designer"]
-        assert gh_designer["enrichment_status"] == EnrichmentStatus.FAILED.value
-
         retryable = await app.state.repository.get_retryable_enrichment_jobs(limit=50)
-        assert len(retryable) == 4
+        assert len(retryable) == 1
         assert all(job.enrichment_status == EnrichmentStatus.FAILED for job in retryable)
 
         # Restore AI endpoint and re-run sync; jobs transition cleanly to "done" with zero dupes
@@ -491,9 +522,7 @@ async def test_ai_outage_preservation_and_retry_seam(
             assert item["enrichment_status"] == EnrichmentStatus.DONE.value
 
         second_by_title = {item["title"]: item for item in second_jobs["items"]}
-        assert second_by_title["Product Designer"]["role"] == "Product & Design"
-        assert second_by_title["Product Designer"]["position_type"] == "full_time"
-        assert second_by_title["Product Designer"]["work_type"] == "hybrid"
+        assert second_by_title["Software Engineering Intern (Summer 2026)"]["pay_min"] == 42.0
 
         assert await app.state.repository.get_retryable_enrichment_jobs(limit=50) == []
 
@@ -608,7 +637,7 @@ async def test_fastapi_projection_filtering_pagination_and_detail_seam(
             "/api/v1/jobs",
             params={
                 "company_id": "acme_greenhouse",
-                "work_type": "remote",
+                "workplace_types": ["remote"],
                 "location": "Remote",
                 "is_saved": True,
                 "status": "applied",
@@ -709,6 +738,7 @@ async def test_concurrency_lock_sse_lifecycle_and_clean_lifespan_teardown_seam(
                 teardown_order.append("engine.dispose")
                 await orig_engine_dispose(self, close=close)
 
+            app.state.decision_enricher._client = _E2EGenAIClient()
             app.state.orchestrator.shutdown = _tracked_orchestrator_shutdown
             app.state.browser_backend.close = _tracked_browser_close
             monkeypatch.setattr(engine_cls, "dispose", _tracked_engine_dispose)
@@ -868,6 +898,7 @@ async def test_per_company_schedule_and_single_company_refresh_seam(
     app = create_app(settings=settings)
 
     async with app.router.lifespan_context(app):
+        app.state.decision_enricher._client = _E2EGenAIClient()
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             # 1. Verify restart-aware next_scheduled_run_at and effective poll_interval_hours

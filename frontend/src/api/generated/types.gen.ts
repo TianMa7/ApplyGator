@@ -149,19 +149,9 @@ export type JobDetail = {
      */
     title: string;
     /**
-     * Role
-     */
-    role: string | null;
-    position_type: PositionType | null;
-    /**
      * Location
      */
     location: string | null;
-    work_type: WorkType | null;
-    /**
-     * Duration
-     */
-    duration: string | null;
     /**
      * Posted Date
      */
@@ -314,19 +304,9 @@ export type JobSummary = {
      */
     title: string;
     /**
-     * Role
-     */
-    role: string | null;
-    position_type: PositionType | null;
-    /**
      * Location
      */
     location: string | null;
-    work_type: WorkType | null;
-    /**
-     * Duration
-     */
-    duration: string | null;
     /**
      * Posted Date
      */
@@ -435,11 +415,6 @@ export type JobUserUpdate = {
 };
 
 /**
- * PositionType
- */
-export type PositionType = 'intern' | 'new_grad' | 'full_time' | 'contract' | 'part_time' | 'unknown';
-
-/**
  * RefreshTriggerResponse
  *
  * Response when triggering an on-demand refresh.
@@ -482,11 +457,6 @@ export type ValidationError = {
         [key: string]: unknown;
     };
 };
-
-/**
- * WorkType
- */
-export type WorkType = 'remote' | 'hybrid' | 'onsite' | 'unknown';
 
 export type GetHealthData = {
     body?: never;
@@ -581,25 +551,9 @@ export type ListJobsData = {
          */
         company_id?: string | null;
         /**
-         * Role
-         */
-        role?: string | null;
-        /**
-         * Position Type
-         */
-        position_type?: PositionType | null;
-        /**
-         * Work Type
-         */
-        work_type?: WorkType | null;
-        /**
          * Location
          */
         location?: string | null;
-        /**
-         * Duration
-         */
-        duration?: string | null;
         /**
          * Company State
          */

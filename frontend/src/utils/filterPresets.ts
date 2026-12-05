@@ -41,17 +41,7 @@ function sanitizeFilterState(raw: unknown, defaults: JobFilterState): JobFilterS
     ...defaults,
     search: typeof obj.search === "string" ? obj.search : defaults.search,
     companyId: typeof obj.companyId === "string" ? obj.companyId : defaults.companyId,
-    role: typeof obj.role === "string" ? obj.role : defaults.role,
     location: typeof obj.location === "string" ? obj.location : defaults.location,
-    duration: typeof obj.duration === "string" ? obj.duration : defaults.duration,
-    positionType:
-      typeof obj.positionType === "string"
-        ? (obj.positionType as JobFilterState["positionType"])
-        : defaults.positionType,
-    workType:
-      typeof obj.workType === "string"
-        ? (obj.workType as JobFilterState["workType"])
-        : defaults.workType,
     status:
       typeof obj.status === "string"
         ? (obj.status as JobFilterState["status"])

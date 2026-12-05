@@ -7,9 +7,10 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 | ID | Item | Area | Status | Priority |
 | :--- | :--- | :--- | :--- | :--- |
 | `OI-001` | Docker CI/CD workflow (local/scalable) | Infra / DevOps | Open | Medium |
-| `OI-002` | Remove legacy features (including deprecating `role`) | Cleanup / Tech Debt | Open | Medium |
+| `OI-002` | Remove legacy features (including deprecating `role`) | Cleanup / Tech Debt | Done | Medium |
 | `OI-003` | Smart filters: Combine 4 months + term & add Rolling internships | Enrichment / Filtering | Done | Medium |
 | `OI-004` | Stage 1 pre-gate before `DecisionEnricher` (skip obvious non-internships) | Enrichment / Cost | Open | Medium |
+| `OI-005` | Core decisions & filters: Country (`CA`/`US`/`Other`) and US Citizen required | Enrichment / API / UI | Open | Medium |
 
 ---
 
@@ -23,16 +24,6 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
   - Local workflow: fast, reproducible builds and updates via `docker/Dockerfile` and `docker/docker-compose.yml`.
   - Scalable CI/CD: automated lint/typecheck/test gates, multi-target (`slim` / `full`) image builds with layer caching, and versioned image publishing.
 
-### `OI-002` — Remove legacy features
-- **Area:** Cleanup / Tech Debt
-- **Status:** Open
-- **Goal:** Audit and remove deprecated or superseded legacy code paths, filters, config options, and UI elements left over from earlier versions.
-- **Notes / Scope:**
-  - **Fail-fast `DecisionEnricher` & remove fallback code:** Require `DecisionEnricher` / `google-genai` directly rather than silently degrading to Stage 1 regex or legacy `AIEnricher` fallback; raise a direct error if `DecisionEnricher` or `google-genai` cannot run, and remove all fallback code paths designed for keyless/degraded operation.
-  - **Fully deprecate `role`** (superseded by `disciplines` from `DecisionEnricher`) across enrichment, API filters/responses, and frontend cards/drawer/filters.
-  - Identify other legacy backend fields (`duration` string, `work_type`, `position_type`), routes, and frontend components that are no longer needed after the v1.2.0 multi-facet & hybrid enrichment upgrades.
-  - Ensure database migrations, OpenAPI schema, and offline tests stay green after removal.
-
 ### `OI-004` — Stage 1 pre-gate before `DecisionEnricher`
 - **Area:** Enrichment / Cost
 - **Status:** Open
@@ -40,6 +31,14 @@ Project tracking board for planned improvements, cleanup tasks, and upcoming fea
 - **Notes / Scope:**
   - Add a high-recall Stage 1 pre-gate that only fast-skips Stage 2A when title + department contain zero student/intern/co-op/campus signals and clearly indicate a senior/permanent role (and ATS `employment_type` is not `intern`).
   - Route all ambiguous, student, co-op, or ATS-intern postings to `DecisionEnricher` as usual.
+
+### `OI-005` — Core decisions & filters: Country (`CA`/`US`/`Other`) and US Citizen required
+- **Area:** Enrichment / API / UI
+- **Status:** Open
+- **Goal:** Add two new decision-model-only fields (`country`: `CA` / `US` / `Other`, and `us_citizen_required`: `bool`) powered strictly by `DecisionEnricher` with zero regex/rule fallback.
+- **Notes / Scope:**
+  - Add `country` (`choice`: `CA`, `US`, `Other`) and `us_citizen_required` (`noul` / boolean, e.g., ITAR/EAR/US citizenship/security clearance requirements) to `APPLYGATOR_QUESTIONS` in `DecisionEnricher`.
+  - Add SQLite columns via idempotent migration, expose on `JobSummary`/`JobDetail`, add `/api/v1/jobs` query filters (`countries`, `exclude_us_citizen_required` / `us_citizen_required`), regenerate OpenAPI client, and surface badges + filter chips in the React UI.
 
 ---
 
@@ -50,6 +49,14 @@ _None yet._
 ---
 
 ## Done
+
+### `OI-002` — Remove legacy features & enforce fail-fast `DecisionEnricher`
+- **Area:** Cleanup / Tech Debt
+- **Status:** Done
+- **Summary:**
+  - Moved `google-genai>=3.2.0` to core dependencies in `pyproject.toml` and removed `--extra decision` from `docker/Dockerfile`.
+  - Removed all silent fallback paths in `DecisionEnricher` and `EnrichmentPipeline`: missing `APPLYGATOR_GEMINI_API_KEY`, missing `google-genai`, or Decisions API errors now fail fast by marking the job `FAILED` and raising directly.
+  - Dropped legacy `role`, `position_type`, `work_type`, and free-text `duration` across SQLAlchemy `Job` model, Pydantic schemas, `StorageRepository`, `rules.py`, `AIEnricher`, `/api/v1/jobs`, OpenAPI client, and React UI (`JobFilters`, `App`, `JobDetailDrawer`, `formatters`, `filterPresets`).
 
 ### `OI-003` — Smart filters: Combine 4 months + term & add Rolling internships
 - **Area:** Enrichment / Filtering

@@ -14,7 +14,39 @@ from applygator.core.storage import (
     create_engine_and_sessionmaker,
     init_db,
 )
+from applygator.enricher import DecisionEnricher
 from httpx import ASGITransport, AsyncClient
+
+
+class _StubDecisionsAPI:
+    async def create(
+        self,
+        *,
+        model: str,
+        input: str,
+        questions: dict[str, object],
+    ) -> dict[str, object]:
+        lowered = input.lower()
+        is_intern = 0.90 if ("intern" in lowered or "co-op" in lowered) else 0.05
+        return {
+            "answers": {
+                "is_internship": {"probability": is_intern},
+                "workplace_type": {"choice": "unknown", "confidence": 0.50},
+            }
+        }
+
+
+class _StubGenAIClient:
+    def __init__(self) -> None:
+        class _Aio:
+            decisions = _StubDecisionsAPI()
+
+        self.aio = _Aio()
+
+
+def make_stub_decision_enricher() -> DecisionEnricher:
+    """Return an offline DecisionEnricher backed by an in-memory stub client."""
+    return DecisionEnricher(client=_StubGenAIClient())
 
 
 @pytest.fixture(autouse=True)

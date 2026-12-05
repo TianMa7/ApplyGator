@@ -12,10 +12,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from applygator.core.html import html_to_text
-from applygator.core.schemas import PositionType, WorkType
+from applygator.core.schemas import WorkType
 from applygator.enricher.ratelimit import AsyncRateLimiter
 from applygator.enricher.rules import (
-    normalize_ats_employment_type,
+    is_ats_internship,
     normalize_ats_workplace_type,
 )
 
@@ -337,7 +337,7 @@ def _parse_choice_answer(entry: Any) -> tuple[str | None, float | None]:
 
 
 class DecisionEnricher:
-    """Optional Stage 2A enricher using Google's `gemini-decision-1` calibrated Decisions API."""
+    """Required Stage 2A enricher using Google's `gemini-decision-1` calibrated Decisions API."""
 
     def __init__(
         self,
@@ -356,34 +356,25 @@ class DecisionEnricher:
         self._max_description_chars = max_description_chars
         self._rate_limiter = rate_limiter or AsyncRateLimiter(rpm)
         self._client = client
-        self._sdk_missing = False
 
     @property
     def model(self) -> str:
         return self._model
 
-    @property
-    def is_enabled(self) -> bool:
-        if self._client is not None:
-            return True
-        if self._sdk_missing:
-            return False
-        return bool(self._api_key and self._api_key.strip())
-
-    def _get_client(self) -> Any | None:
+    def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
         if not self._api_key or not self._api_key.strip():
-            return None
+            raise RuntimeError(
+                "DecisionEnricher requires APPLYGATOR_GEMINI_API_KEY "
+                "(or an injected client for offline tests)."
+            )
         try:
             genai = importlib.import_module("google.genai")
-        except ImportError:
-            self._sdk_missing = True
-            logger.warning(
-                "google-genai package is not installed; disabling DecisionEnricher. "
-                "Install with optional dependency group 'decision' to enable gemini-decision-1."
-            )
-            return None
+        except ImportError as exc:
+            raise RuntimeError(
+                "google-genai package is required for DecisionEnricher."
+            ) from exc
         self._client = genai.Client(
             api_key=self._api_key,
             http_options={"api_version": "v1beta"},
@@ -448,18 +439,13 @@ class DecisionEnricher:
         workplace_type: str | None = None,
         department: str | None = None,
         pay_min: float | None = None,
-    ) -> DecisionResult | None:
+    ) -> DecisionResult:
         """Evaluate a single job posting and return calibrated probabilities & routing flags.
 
-        Returns None when the enricher is disabled, google-genai is unavailable, or the
-        API call / response parsing fails (degrading gracefully without raising).
+        Raises directly if APPLYGATOR_GEMINI_API_KEY is missing, google-genai is
+        unavailable, or the Decisions API call / response parsing fails.
         """
-        if not self.is_enabled:
-            return None
-
         client = self._get_client()
-        if client is None:
-            return None
 
         document = build_decision_document(
             title=title,
@@ -471,17 +457,9 @@ class DecisionEnricher:
             max_description_chars=self._max_description_chars,
         )
 
-        try:
-            await self._rate_limiter.acquire()
-            response = await self._call_decisions(client, document)
-            answers = _parse_response_answers(response)
-        except Exception as exc:
-            logger.warning(
-                "DecisionEnricher failed for %r (%s); degrading gracefully",
-                title,
-                exc,
-            )
-            return None
+        await self._rate_limiter.acquire()
+        response = await self._call_decisions(client, document)
+        answers = _parse_response_answers(response)
 
         raw_probs: dict[str, float] = {}
         for q in APPLYGATOR_QUESTIONS:
@@ -492,8 +470,7 @@ class DecisionEnricher:
 
         # 1. Internship classification (high recall threshold OR ATS employment_type == "intern")
         internship_prob = raw_probs.get("is_internship")
-        ats_position = normalize_ats_employment_type(employment_type)
-        is_internship = (ats_position == PositionType.INTERN) or (
+        is_internship = is_ats_internship(employment_type) or (
             internship_prob is not None and internship_prob >= self._internship_threshold
         )
 

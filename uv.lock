@@ -58,6 +58,7 @@ dependencies = [
     { name = "apscheduler" },
     { name = "curl-cffi" },
     { name = "fastapi" },
+    { name = "google-genai" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
@@ -70,9 +71,6 @@ dependencies = [
 [package.optional-dependencies]
 browser = [
     { name = "playwright" },
-]
-decision = [
-    { name = "google-genai" },
 ]
 
 [package.dev-dependencies]
@@ -91,7 +89,7 @@ requires-dist = [
     { name = "apscheduler", specifier = ">=3.11,<4" },
     { name = "curl-cffi", specifier = ">=0.10" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "google-genai", marker = "extra == 'decision'", specifier = ">=3.2.0" },
+    { name = "google-genai", specifier = ">=3.2.0" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.50" },
     { name = "pydantic", specifier = ">=2.10" },
     { name = "pydantic-settings", specifier = ">=2.7" },
@@ -101,7 +99,7 @@ requires-dist = [
     { name = "typer", specifier = ">=0.15" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.34" },
 ]
-provides-extras = ["browser", "decision"]
+provides-extras = ["browser"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -1,10 +1,5 @@
 import { useEffect, useState } from "react";
-import type {
-  CompanyRead,
-  JobUserStatus,
-  PositionType,
-  WorkType,
-} from "../api/generated";
+import type { CompanyRead, JobUserStatus } from "../api/generated";
 import {
   loadFilterPresets,
   saveFilterPresets,
@@ -15,11 +10,9 @@ import {
   DURATION_MONTH_OPTIONS,
   JOB_STATUS_OPTIONS,
   PAY_PERIOD_OPTIONS,
-  POSITION_TYPE_OPTIONS,
   SIZE_TIER_OPTIONS,
   TERM_OPTIONS,
   WORKPLACE_TYPE_OPTIONS,
-  WORK_TYPE_OPTIONS,
 } from "../utils/formatters";
 
 export type ActiveFilterMode = "active" | "all" | "expired";
@@ -27,11 +20,7 @@ export type ActiveFilterMode = "active" | "all" | "expired";
 export interface JobFilterState {
   search: string;
   companyId: string;
-  role: string;
   location: string;
-  duration: string;
-  positionType: PositionType | "";
-  workType: WorkType | "";
   status: JobUserStatus | "";
   isSaved: "" | "true" | "false";
   activeMode: ActiveFilterMode;
@@ -49,11 +38,7 @@ export interface JobFilterState {
 export const DEFAULT_JOB_FILTERS: JobFilterState = {
   search: "",
   companyId: "",
-  role: "",
   location: "",
-  duration: "",
-  positionType: "",
-  workType: "",
   status: "",
   isSaved: "",
   activeMode: "active",
@@ -93,11 +78,7 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
   const hasActiveFilters =
     filters.search !== "" ||
     filters.companyId !== "" ||
-    filters.role !== "" ||
     filters.location !== "" ||
-    filters.duration !== "" ||
-    filters.positionType !== "" ||
-    filters.workType !== "" ||
     filters.status !== "" ||
     filters.isSaved !== "" ||
     filters.activeMode !== "active" ||
@@ -227,7 +208,7 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
           <span>Search</span>
           <input
             type="search"
-            placeholder="Title, role, or location..."
+            placeholder="Title, department, or location..."
             value={filters.search}
             onChange={(e) => update("search", e.target.value)}
           />
@@ -250,16 +231,6 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
         </label>
 
         <label className="filter-field">
-          <span>Role</span>
-          <input
-            type="text"
-            placeholder="e.g. Backend, ML..."
-            value={filters.role}
-            onChange={(e) => update("role", e.target.value)}
-          />
-        </label>
-
-        <label className="filter-field">
           <span>Location</span>
           <input
             type="text"
@@ -267,36 +238,6 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
             value={filters.location}
             onChange={(e) => update("location", e.target.value)}
           />
-        </label>
-
-        <label className="filter-field">
-          <span>Position Type</span>
-          <select
-            value={filters.positionType}
-            onChange={(e) => update("positionType", e.target.value as PositionType | "")}
-          >
-            <option value="">All Position Types</option>
-            {POSITION_TYPE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="filter-field">
-          <span>Work Type (Legacy)</span>
-          <select
-            value={filters.workType}
-            onChange={(e) => update("workType", e.target.value as WorkType | "")}
-          >
-            <option value="">All Work Types</option>
-            {WORK_TYPE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
         </label>
 
         <label className="filter-field">

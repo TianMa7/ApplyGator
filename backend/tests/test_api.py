@@ -434,12 +434,14 @@ async def test_companies_endpoint_exposes_schedule_metadata(tmp_path: Path) -> N
                 app.state.scheduler = orig_scheduler
 
 
-async def test_create_app_wires_decision_enricher_and_graceful_fallback(tmp_path: Path) -> None:
+async def test_create_app_wires_decision_enricher_and_fails_fast_without_key(
+    tmp_path: Path,
+) -> None:
     db_path = tmp_path / "decision_wiring.db"
     companies_yaml = tmp_path / "companies.yaml"
     companies_yaml.write_text("companies: []\n", encoding="utf-8")
 
-    # 1. Boot cleanly when GEMINI_API_KEY is unset -> DecisionEnricher safely disabled
+    # 1. When GEMINI_API_KEY is unset, DecisionEnricher raises directly on evaluate()
     settings_disabled = AppSettings(
         database_url=f"sqlite+aiosqlite:///{db_path}",
         companies_config_path=str(companies_yaml),
@@ -448,10 +450,13 @@ async def test_create_app_wires_decision_enricher_and_graceful_fallback(tmp_path
     )
     app_disabled = create_app(settings=settings_disabled)
     async with app_disabled.router.lifespan_context(app_disabled):
-        assert app_disabled.state.decision_enricher.is_enabled is False
         assert app_disabled.state.orchestrator._enrichment._decision is (
             app_disabled.state.decision_enricher
         )
+        with pytest.raises(RuntimeError, match="APPLYGATOR_GEMINI_API_KEY"):
+            await app_disabled.state.decision_enricher.evaluate(
+                title="Intern", raw_description="Details"
+            )
 
     # 2. Wire configured Gemini settings into DecisionEnricher
     settings_configured = AppSettings(

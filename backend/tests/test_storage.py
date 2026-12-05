@@ -16,7 +16,6 @@ from applygator.core.schemas import (
     JobFilterParams,
     JobUserStatus,
     JobUserUpdate,
-    PositionType,
     RawJob,
     WorkType,
 )
@@ -66,11 +65,7 @@ async def test_dedup_and_unchanged_description_preserves_enrichment(repo_and_eng
     first_id = listing.items[0].id
     await repo.apply_enrichment(
         first_id,
-        EnrichedFields(
-            role="Backend",
-            position_type=PositionType.FULL_TIME,
-            work_type=WorkType.REMOTE,
-        ),
+        EnrichedFields(workplace_type=WorkType.REMOTE),
         EnrichmentStatus.DONE,
     )
 

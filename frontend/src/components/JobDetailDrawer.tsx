@@ -196,10 +196,6 @@ export function JobDetailDrawer({
 
               <dl className="detail-meta-grid">
                 <div>
-                  <dt>Role</dt>
-                  <dd>{job.role ?? "—"}</dd>
-                </div>
-                <div>
                   <dt>Internship</dt>
                   <dd>
                     {job.is_internship === true ? (
@@ -219,13 +215,13 @@ export function JobDetailDrawer({
                     ) : job.is_internship === false ? (
                       "No"
                     ) : (
-                      formatEnumLabel(job.position_type)
+                      "—"
                     )}
                   </dd>
                 </div>
                 <div>
                   <dt>Workplace</dt>
-                  <dd>{formatWorkplaceLabel(job.workplace_type, job.work_type) ?? "—"}</dd>
+                  <dd>{formatWorkplaceLabel(job.workplace_type) ?? "—"}</dd>
                 </div>
                 <div>
                   <dt>Pay Range</dt>
@@ -252,7 +248,7 @@ export function JobDetailDrawer({
                   <dd>
                     {job.duration_months && job.duration_months.length > 0
                       ? job.duration_months.map((m) => `${m}m`).join(", ")
-                      : (job.duration ?? "—")}
+                      : "—"}
                   </dd>
                 </div>
                 <div>

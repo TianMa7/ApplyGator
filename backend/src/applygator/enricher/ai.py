@@ -1,4 +1,4 @@
-"""Batched AI enrichment client for ambiguous or missing job fields."""
+"""Batched Stage 2B generative AI enrichment client for escalated job postings."""
 
 from __future__ import annotations
 
@@ -8,20 +8,20 @@ from typing import Any
 
 from applygator.core.html import html_to_text
 from applygator.core.http import HttpClient
-from applygator.core.schemas import EnrichedFields, JobDetail, PositionType, WorkType
+from applygator.core.schemas import EnrichedFields, JobDetail, WorkType
 from applygator.enricher.ratelimit import AsyncRateLimiter
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 _SYSTEM_PROMPT = (
-    "You normalize job postings into structured fields. "
+    "You extract missing structured compensation and workplace details from job postings. "
     "Given a JSON object with a 'jobs' array, return ONLY a JSON object of the form "
-    '{"jobs": [{"id": <int>, "role": <string|null>, '
-    '"position_type": "intern"|"new_grad"|"full_time"|"contract"|"part_time"|"unknown", '
-    '"work_type": "remote"|"hybrid"|"onsite"|"unknown", '
-    '"duration": <string|null>, "location": <string|null>}]}. '
-    "Preserve each job's integer id and use null or \"unknown\" when a field cannot be inferred."
+    '{"jobs": [{"id": <int>, "workplace_type": "remote"|"hybrid"|"onsite"|"unknown", '
+    '"location": <string|null>, "pay_min": <number|null>, "pay_max": <number|null>, '
+    '"pay_currency": "USD"|"CAD"|null, "pay_period": "hour"|"year"|null, '
+    '"pay_raw": <string|null>}]}. '
+    'Preserve each job\'s integer id and use null or "unknown" when a field cannot be inferred.'
 )
 
 
@@ -32,17 +32,13 @@ def _clean_str(value: Any) -> str | None:
     return stripped or None
 
 
-def _coerce_position_type(value: Any) -> PositionType | None:
-    if not isinstance(value, str):
+def _coerce_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    normalized = value.strip().lower()
-    try:
-        return PositionType(normalized)
-    except ValueError:
-        return None
+    return float(value)
 
 
-def _coerce_work_type(value: Any) -> WorkType | None:
+def _coerce_workplace_type(value: Any) -> WorkType | None:
     if not isinstance(value, str):
         return None
     normalized = value.strip().lower()
@@ -60,7 +56,7 @@ def _extract_message_content(response: Any) -> str:
         raise ValueError("AI response missing non-empty 'choices'")
     first = choices[0]
     if not isinstance(first, dict):
-        raise ValueError("AI response choice must be an object")
+        raise ValueError("AI response choice must be a JSON object")
     message = first.get("message")
     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
         raise ValueError("AI response missing message content string")
@@ -78,36 +74,40 @@ def _parse_ai_items(content: str) -> list[dict[str, Any]]:
 
 
 def _merge_fields(base: EnrichedFields, item: dict[str, Any]) -> EnrichedFields:
-    ai_role = _clean_str(item.get("role"))
-    ai_position_type = _coerce_position_type(item.get("position_type"))
-    ai_work_type = _coerce_work_type(item.get("work_type"))
-    ai_duration = _clean_str(item.get("duration"))
+    ai_workplace = _coerce_workplace_type(item.get("workplace_type"))
     ai_location = _clean_str(item.get("location"))
+    ai_pay_min = _coerce_float(item.get("pay_min"))
+    ai_pay_max = _coerce_float(item.get("pay_max"))
+    ai_pay_currency = _clean_str(item.get("pay_currency"))
+    ai_pay_period = _clean_str(item.get("pay_period"))
+    ai_pay_raw = _clean_str(item.get("pay_raw"))
 
-    role = base.role if base.role is not None else ai_role
+    workplace_type = base.workplace_type
+    if workplace_type in (None, WorkType.UNKNOWN) and ai_workplace is not None:
+        workplace_type = ai_workplace
 
-    position_type = base.position_type
-    if position_type in (None, PositionType.UNKNOWN) and ai_position_type is not None:
-        position_type = ai_position_type
-
-    work_type = base.work_type
-    if work_type in (None, WorkType.UNKNOWN) and ai_work_type is not None:
-        work_type = ai_work_type
-
-    duration = base.duration if base.duration is not None else ai_duration
     location = base.location if base.location is not None else ai_location
+    pay_min = base.pay_min if base.pay_min is not None else ai_pay_min
+    pay_max = base.pay_max if base.pay_max is not None else ai_pay_max
+    pay_currency = base.pay_currency if base.pay_currency is not None else ai_pay_currency
+    pay_period = base.pay_period if base.pay_period is not None else ai_pay_period
+    pay_raw = base.pay_raw if base.pay_raw is not None else ai_pay_raw
 
-    return EnrichedFields(
-        role=role,
-        position_type=position_type,
-        work_type=work_type,
-        duration=duration,
-        location=location,
+    return base.model_copy(
+        update={
+            "location": location,
+            "workplace_type": workplace_type,
+            "pay_min": pay_min,
+            "pay_max": pay_max,
+            "pay_currency": pay_currency,
+            "pay_period": pay_period,
+            "pay_raw": pay_raw,
+        }
     )
 
 
 class AIEnricher:
-    """Optional batched AI enricher using a user-supplied API key."""
+    """Optional Stage 2B batched generative AI enricher for escalated jobs."""
 
     def __init__(
         self,
@@ -151,12 +151,13 @@ class AIEnricher:
                     "location": job.location,
                     "description": clean_desc,
                     "known": {
-                        "role": current.role,
-                        "position_type": (
-                            current.position_type.value if current.position_type else None
+                        "workplace_type": (
+                            current.workplace_type.value if current.workplace_type else None
                         ),
-                        "work_type": current.work_type.value if current.work_type else None,
-                        "duration": current.duration,
+                        "pay_min": current.pay_min,
+                        "pay_max": current.pay_max,
+                        "pay_currency": current.pay_currency,
+                        "pay_period": current.pay_period,
                     },
                 }
             )
@@ -176,10 +177,7 @@ class AIEnricher:
         jobs: list[JobDetail],
         partial: dict[int, EnrichedFields],
     ) -> dict[int, EnrichedFields]:
-        """Enrich missing/ambiguous fields in a single batched AI call.
-
-        When no API key is configured, returns the deterministic partial results unchanged.
-        """
+        """Enrich missing compensation/workplace fields in a single batched AI call."""
         merged = dict(partial)
         if not self.is_enabled or not jobs:
             return merged

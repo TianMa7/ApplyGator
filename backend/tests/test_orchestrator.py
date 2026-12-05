@@ -13,6 +13,7 @@ from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
 from applygator.runner.events import EventBus
 from applygator.runner.orchestrator import AlreadyRunningError, SyncOrchestrator
+from conftest import make_stub_decision_enricher
 
 
 def _company(
@@ -71,7 +72,11 @@ async def test_targeted_sync_only_fetches_requested_enabled_companies(
     collector = asyncio.create_task(_collect())
     await asyncio.sleep(0)
 
-    pipeline = EnrichmentPipeline(repository=repo, ai_enricher=AIEnricher(api_key=None))
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
+    )
     orchestrator = SyncOrchestrator(
         repository=repo,
         enrichment=pipeline,
@@ -120,7 +125,11 @@ async def test_overlapping_scheduled_ticks_queue_deduplicate_and_block_manual_40
     ]
     await repo.upsert_companies(companies)
 
-    pipeline = EnrichmentPipeline(repository=repo, ai_enricher=AIEnricher(api_key=None))
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
+    )
     orchestrator = SyncOrchestrator(
         repository=repo,
         enrichment=pipeline,
@@ -184,7 +193,11 @@ async def test_scheduled_ticks_during_manual_run_drain_after_manual_finishes(
     ]
     await repo.upsert_companies(companies)
 
-    pipeline = EnrichmentPipeline(repository=repo, ai_enricher=AIEnricher(api_key=None))
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
+    )
     orchestrator = SyncOrchestrator(
         repository=repo,
         enrichment=pipeline,
@@ -231,7 +244,11 @@ async def test_shutdown_clears_pending_scheduled_queue_without_unawaited_corouti
     ]
     await repo.upsert_companies(companies)
 
-    pipeline = EnrichmentPipeline(repository=repo, ai_enricher=AIEnricher(api_key=None))
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
+    )
     orchestrator = SyncOrchestrator(
         repository=repo,
         enrichment=pipeline,

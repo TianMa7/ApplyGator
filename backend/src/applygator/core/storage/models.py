@@ -48,7 +48,7 @@ class Job(Base):
     __table_args__ = (
         UniqueConstraint("company_id", "external_job_id", name="uq_jobs_company_external_id"),
         UniqueConstraint("company_id", "canonical_url", name="uq_jobs_company_canonical_url"),
-        Index("ix_jobs_filter", "company_state", "status", "position_type", "work_type"),
+        Index("ix_jobs_filter", "company_state", "status"),
         Index("ix_jobs_enrichment_status", "enrichment_status"),
         Index("ix_jobs_is_internship", "is_internship"),
         Index("ix_jobs_is_active", "is_active"),
@@ -76,11 +76,7 @@ class Job(Base):
 
     # Normalized fields
     title: Mapped[str] = mapped_column(String(512), nullable=False)
-    role: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    position_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     location: Mapped[str | None] = mapped_column(Text, nullable=True)
-    work_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    duration: Mapped[str | None] = mapped_column(String(128), nullable=True)
     posted_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Structured ATS / raw metadata fields (v1.2.0)

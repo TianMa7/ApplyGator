@@ -3,25 +3,7 @@ import type {
   FetchRunStatus,
   JobCompanyState,
   JobUserStatus,
-  PositionType,
-  WorkType,
 } from "../api/generated";
-
-export const POSITION_TYPE_OPTIONS: Array<{ value: PositionType; label: string }> = [
-  { value: "intern", label: "Intern" },
-  { value: "new_grad", label: "New Grad" },
-  { value: "full_time", label: "Full Time" },
-  { value: "contract", label: "Contract" },
-  { value: "part_time", label: "Part Time" },
-  { value: "unknown", label: "Unknown" },
-];
-
-export const WORK_TYPE_OPTIONS: Array<{ value: WorkType; label: string }> = [
-  { value: "remote", label: "Remote" },
-  { value: "hybrid", label: "Hybrid" },
-  { value: "onsite", label: "Onsite" },
-  { value: "unknown", label: "Unknown" },
-];
 
 export const JOB_STATUS_OPTIONS: Array<{ value: JobUserStatus; label: string }> = [
   { value: "unseen", label: "Unseen" },
@@ -74,9 +56,8 @@ export const PAY_PERIOD_OPTIONS: ReadonlyArray<{ value: "" | "hour" | "year"; la
 
 export function formatWorkplaceLabel(
   workplaceType: string | null | undefined,
-  fallbackWorkType?: WorkType | null,
 ): string | null {
-  const raw = (workplaceType ?? fallbackWorkType ?? "").toLowerCase();
+  const raw = (workplaceType ?? "").toLowerCase();
   if (!raw || raw === "unknown") {
     return null;
   }
@@ -135,8 +116,6 @@ export function formatPayRange(job: {
 
 export function formatEnumLabel(
   value:
-    | PositionType
-    | WorkType
     | JobUserStatus
     | JobCompanyState
     | EnrichmentStatus

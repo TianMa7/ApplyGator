@@ -20,14 +20,12 @@ dependencies = [
     "curl-cffi>=0.10",
     "selectolax>=0.3",
     "typer>=0.15",
+    "google-genai>=3.2.0",
 ]
 
 [project.optional-dependencies]
 browser = [
     "playwright>=1.50",
-]
-decision = [
-    "google-genai>=3.2.0",
 ]
 
 [dependency-groups]

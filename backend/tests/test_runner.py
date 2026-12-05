@@ -17,6 +17,7 @@ from applygator.enricher import AIEnricher, EnrichmentPipeline
 from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
 from applygator.runner import AlreadyRunningError, EventBus, SyncOrchestrator
+from conftest import make_stub_decision_enricher
 
 
 async def test_orchestrator_per_company_fault_isolation_and_events(
@@ -84,6 +85,7 @@ async def test_orchestrator_per_company_fault_isolation_and_events(
     pipeline = EnrichmentPipeline(
         repository=repo,
         ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
     )
     orchestrator = SyncOrchestrator(
         repository=repo,
@@ -107,7 +109,6 @@ async def test_orchestrator_per_company_fault_isolation_and_events(
     listed = await repo.list_jobs(JobFilterParams(company_id="healthy_co"))
     assert listed.total == 1
     assert listed.items[0].enrichment_status == EnrichmentStatus.DONE
-    assert listed.items[0].role == "Backend"
 
     # Expected event lifecycle was published
     event_types = [e["type"] for e in received]
@@ -148,6 +149,7 @@ async def test_orchestrator_single_flight_and_clean_shutdown(
     pipeline = EnrichmentPipeline(
         repository=repo,
         ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
     )
     orchestrator = SyncOrchestrator(
         repository=repo,
