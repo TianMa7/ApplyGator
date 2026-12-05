@@ -62,6 +62,11 @@ function sanitizeFilterState(raw: unknown, defaults: JobFilterState): JobFilterS
     workplaceTypes: isStringArray(obj.workplaceTypes)
       ? obj.workplaceTypes
       : [...defaults.workplaceTypes],
+    countries: isStringArray(obj.countries) ? obj.countries : [...defaults.countries],
+    excludeUsCitizenRequired:
+      typeof obj.excludeUsCitizenRequired === "boolean"
+        ? obj.excludeUsCitizenRequired
+        : defaults.excludeUsCitizenRequired,
     sizeTiers: isStringArray(obj.sizeTiers) ? obj.sizeTiers : [...defaults.sizeTiers],
     payMin: typeof obj.payMin === "string" ? obj.payMin : defaults.payMin,
     payPeriod,

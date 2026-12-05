@@ -21,6 +21,7 @@ import { RefreshBanner } from "./components/RefreshBanner";
 import { useRefreshStream } from "./hooks/useRefreshStream";
 import {
   JOB_STATUS_OPTIONS,
+  formatCountryLabel,
   formatDate,
   formatDisciplineLabel,
   formatPayRange,
@@ -150,6 +151,8 @@ export function App() {
           duration_months: filters.durationMonths.length > 0 ? filters.durationMonths : undefined,
           disciplines: filters.disciplines.length > 0 ? filters.disciplines : undefined,
           workplace_types: filters.workplaceTypes.length > 0 ? filters.workplaceTypes : undefined,
+          countries: filters.countries.length > 0 ? filters.countries : undefined,
+          exclude_us_citizen_required: filters.excludeUsCitizenRequired ? true : undefined,
           size_tiers: filters.sizeTiers.length > 0 ? filters.sizeTiers : undefined,
           pay_min: parsedPayMin,
           pay_period: filters.payPeriod || undefined,
@@ -184,6 +187,8 @@ export function App() {
     filters.durationMonths,
     filters.disciplines,
     filters.workplaceTypes,
+    filters.countries,
+    filters.excludeUsCitizenRequired,
     filters.sizeTiers,
     filters.payPeriod,
     debouncedSearch,
@@ -359,6 +364,7 @@ export function App() {
             <section className={`job-list ${jobsLoading ? "job-list--loading" : ""}`}>
               {jobs.map((job) => {
                 const workplaceLabel = formatWorkplaceLabel(job.workplace_type);
+                const countryLabel = formatCountryLabel(job.country);
                 const payLabel = formatPayRange(job);
                 const sizeTier = companySizeTierById.get(job.company_id);
                 const isExpired = job.is_active === false || job.company_state === "expired";
@@ -406,10 +412,21 @@ export function App() {
                       </div>
 
                       {(payLabel ||
+                        countryLabel ||
+                        job.us_citizen_required === true ||
                         (job.internship_terms && job.internship_terms.length > 0) ||
                         (job.duration_months && job.duration_months.length > 0) ||
                         (job.disciplines && job.disciplines.length > 0)) && (
                         <div className="job-badges-row">
+                          {countryLabel && <span className="pill pill--country">{countryLabel}</span>}
+                          {job.us_citizen_required === true && (
+                            <span
+                              className="pill pill--us-citizen"
+                              title="Requires US citizenship, US person (ITAR/EAR), or security clearance"
+                            >
+                              US Citizen / ITAR
+                            </span>
+                          )}
                           {payLabel && <span className="pill pill--pay">{payLabel}</span>}
                           {job.internship_terms?.map((term) => (
                             <span key={term} className="pill pill--term">

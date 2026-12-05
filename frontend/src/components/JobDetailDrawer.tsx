@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getJob, type JobDetail, type JobUserStatus } from "../api/generated";
 import {
   JOB_STATUS_OPTIONS,
+  formatCountryLabel,
   formatDate,
   formatDateTime,
   formatDisciplineLabel,
@@ -230,6 +231,30 @@ export function JobDetailDrawer({
                 <div>
                   <dt>Location</dt>
                   <dd>{job.location ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt>Country</dt>
+                  <dd>
+                    {formatCountryLabel(job.country) ? (
+                      <span className="pill pill--country">
+                        {formatCountryLabel(job.country)}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>US Citizen / ITAR</dt>
+                  <dd>
+                    {job.us_citizen_required === true ? (
+                      <span className="pill pill--us-citizen">Required</span>
+                    ) : job.us_citizen_required === false ? (
+                      "Not required"
+                    ) : (
+                      "—"
+                    )}
+                  </dd>
                 </div>
                 <div>
                   <dt>Department</dt>

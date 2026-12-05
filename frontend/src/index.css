@@ -1049,6 +1049,18 @@ button.primary:hover:not(:disabled),
   border: 1px solid #bae6fd;
 }
 
+.pill--country {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.pill--us-citizen {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
 .pill--size-tier {
   background: #f1f5f9;
   color: #475569;

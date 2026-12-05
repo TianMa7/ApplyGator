@@ -48,6 +48,12 @@ export const WORKPLACE_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: strin
 
 export const SIZE_TIER_OPTIONS: readonly string[] = ["1-50", "51-200", "201-1000", "1000+"];
 
+export const COUNTRY_OPTIONS: ReadonlyArray<{ value: "CA" | "US" | "Other"; label: string }> = [
+  { value: "CA", label: "Canada (CA)" },
+  { value: "US", label: "United States (US)" },
+  { value: "Other", label: "Other" },
+];
+
 export const PAY_PERIOD_OPTIONS: ReadonlyArray<{ value: "" | "hour" | "year"; label: string }> = [
   { value: "", label: "Any period" },
   { value: "hour", label: "Hourly (/hr)" },
@@ -79,6 +85,16 @@ export function formatDisciplineLabel(discipline: string): string {
     return match.label;
   }
   return discipline.charAt(0).toUpperCase() + discipline.slice(1);
+}
+
+export function formatCountryLabel(country: string | null | undefined): string | null {
+  if (!country) {
+    return null;
+  }
+  if (country === "CA") return "CA";
+  if (country === "US") return "US";
+  if (country === "Other") return "Other";
+  return country;
 }
 
 function formatMoneyAmount(amount: number, period: string | null | undefined): string {

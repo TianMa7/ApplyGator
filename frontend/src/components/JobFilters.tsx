@@ -6,6 +6,7 @@ import {
   type SavedFilterPreset,
 } from "../utils/filterPresets";
 import {
+  COUNTRY_OPTIONS,
   DISCIPLINE_OPTIONS,
   DURATION_MONTH_OPTIONS,
   JOB_STATUS_OPTIONS,
@@ -30,6 +31,8 @@ export interface JobFilterState {
   durationMonths: number[];
   disciplines: string[];
   workplaceTypes: string[];
+  countries: string[];
+  excludeUsCitizenRequired: boolean;
   sizeTiers: string[];
   payMin: string;
   payPeriod: "" | "hour" | "year";
@@ -48,6 +51,8 @@ export const DEFAULT_JOB_FILTERS: JobFilterState = {
   durationMonths: [],
   disciplines: [],
   workplaceTypes: [],
+  countries: [],
+  excludeUsCitizenRequired: false,
   sizeTiers: [],
   payMin: "",
   payPeriod: "",
@@ -87,6 +92,8 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
     filters.durationMonths.length > 0 ||
     filters.disciplines.length > 0 ||
     filters.workplaceTypes.length > 0 ||
+    filters.countries.length > 0 ||
+    filters.excludeUsCitizenRequired ||
     filters.sizeTiers.length > 0 ||
     filters.payMin !== "" ||
     filters.payPeriod !== "";
@@ -110,6 +117,7 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
         durationMonths: [...filters.durationMonths],
         disciplines: [...filters.disciplines],
         workplaceTypes: [...filters.workplaceTypes],
+        countries: [...filters.countries],
         sizeTiers: [...filters.sizeTiers],
       },
       createdAt: new Date().toISOString(),
@@ -417,6 +425,40 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="facet-group">
+            <span className="facet-label">Country</span>
+            <div className="chip-group">
+              {COUNTRY_OPTIONS.map((opt) => {
+                const active = filters.countries.includes(opt.value);
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`filter-chip ${active ? "filter-chip--active" : ""}`}
+                    onClick={() => update("countries", toggleArrayItem(filters.countries, opt.value))}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="facet-group">
+            <span className="facet-label">Citizenship</span>
+            <div className="chip-group">
+              <button
+                type="button"
+                className={`filter-chip ${filters.excludeUsCitizenRequired ? "filter-chip--active" : ""}`}
+                onClick={() =>
+                  update("excludeUsCitizenRequired", !filters.excludeUsCitizenRequired)
+                }
+              >
+                Exclude US Citizen / ITAR
+              </button>
             </div>
           </div>
 

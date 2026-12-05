@@ -228,6 +228,14 @@ export type JobDetail = {
      */
     disciplines?: Array<string>;
     /**
+     * Country
+     */
+    country?: 'CA' | 'US' | 'Other' | null;
+    /**
+     * Us Citizen Required
+     */
+    us_citizen_required?: boolean | null;
+    /**
      * Decision Model Version
      */
     decision_model_version?: string | null;
@@ -382,6 +390,14 @@ export type JobSummary = {
      * Disciplines
      */
     disciplines?: Array<string>;
+    /**
+     * Country
+     */
+    country?: 'CA' | 'US' | 'Other' | null;
+    /**
+     * Us Citizen Required
+     */
+    us_citizen_required?: boolean | null;
     /**
      * Decision Model Version
      */
@@ -602,6 +618,18 @@ export type ListJobsData = {
          * Workplace Types
          */
         workplace_types?: Array<string> | null;
+        /**
+         * Countries
+         */
+        countries?: Array<string> | null;
+        /**
+         * Us Citizen Required
+         */
+        us_citizen_required?: boolean | null;
+        /**
+         * Exclude Us Citizen Required
+         */
+        exclude_us_citizen_required?: boolean;
         /**
          * Pay Min
          */
