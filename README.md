@@ -7,8 +7,8 @@ Self-hosted, single-user job board aggregator that monitors company career pages
 - **Single-worker self-hosted architecture:** Runs FastAPI, APScheduler 3.x (`AsyncIOScheduler`), and the compiled React dashboard in one container.
 - **Built-in ATS adapters + browser fallback:** Native public API fetchers for `greenhouse`, `lever`, `ashby`, `ultipro` (UKG Pro), and `workday` (CXS), plus a CSS-selector-driven `custom_browser` fetcher backed by Playwright for JS-rendered career pages.
 - **SQLite WAL persistence:** SQLAlchemy 2.1 (`aiosqlite`) with WAL mode, foreign keys enforced, deduplication by `(company_id, external_job_id)` / `(company_id, canonical_url)`, and safe expiration (2 consecutive clean misses + anomaly drop protection).
-- **Hybrid 3-stage enrichment:** Deterministic regex/keyword extraction runs first (preserving structured ATS employment, workplace, department, and pay fields), followed by an optional calibrated `gemini-decision-1` `DecisionEnricher` (Stage 2A) and selective batched OpenAI-compatible generative AI enrichment (Stage 2B).
-- **Live React dashboard:** Server-side SQL multi-facet filtering (status, internship probability, 2027 terms, co-op durations, engineering disciplines, workplace mode, pay range, company size tier) and pagination over `/api/v1/jobs`, **Saved Filter Presets** (`localStorage`), persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), per-company schedule visibility, single-flight manual refresh for all companies or a single company (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
+- **Hybrid 3-stage enrichment:** Stage 1 preserves structured ATS metadata (`employment_type`, `workplace_type`, `department`, `pay_*`) and extracts pay ranges deterministically; Stage 2A runs the required calibrated `gemini-decision-1` `DecisionEnricher` (fail-fast, zero silent fallback, supporting 2027 & `Rolling` start terms, term-aware durations, and 6 engineering disciplines); and Stage 2B selectively batches escalated internships to an optional OpenAI-compatible generative AI endpoint.
+- **Live React dashboard:** Server-side SQL multi-facet filtering (status, internship probability, 2027 & `Rolling` start terms, co-op durations, engineering disciplines, workplace mode, pay range, company size tier) and pagination over `/api/v1/jobs`, **Saved Filter Presets** (`localStorage`), persistent user state (`unseen` / `viewed` / `applied` / `dismissed` + `is_saved`), per-company schedule visibility, single-flight manual refresh for all companies or a single company (`202` / `409`), and real-time Server-Sent Events (SSE) progress streaming.
 
 ---
 
@@ -22,9 +22,11 @@ cp config/companies.example.yaml config/companies.yaml
 
 Edit `config/companies.yaml` to add your target companies and set `enabled: true` on the ones you want to monitor.
 
-Optionally create a `.env` file in the repository root for AI enrichment or custom ports:
+Create a `.env` file in the repository root with your Gemini API key (required for Stage 2A `DecisionEnricher`) and any optional Stage 2B AI or port settings:
 
 ```dotenv
+APPLYGATOR_GEMINI_API_KEY=AIza...
+APPLYGATOR_DECISION_RPM=15
 APPLYGATOR_AI_API_KEY=sk-...
 APPLYGATOR_AI_MODEL=gpt-4o-mini
 APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS=6
@@ -81,12 +83,12 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `APPLYGATOR_AI_API_KEY` | *(unset)* | Optional API key for batched AI enrichment. If unset, AI enrichment is cleanly skipped and deterministic rules still run. |
+| `APPLYGATOR_AI_API_KEY` | *(unset)* | Optional API key for Stage 2B batched generative AI enrichment on escalated internships. If unset, Stage 2B is skipped while Stage 1 + Stage 2A still run. |
 | `APPLYGATOR_AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL for batched AI enrichment (e.g., `https://generativelanguage.googleapis.com/v1beta/openai`, OpenRouter, or local Ollama). |
 | `APPLYGATOR_AI_MODEL` | `gpt-4o-mini` | Chat-completions model name sent to the AI endpoint. |
-| `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of ambiguous jobs sent per AI batch request. |
+| `APPLYGATOR_AI_BATCH_SIZE` | `20` | Maximum number of pending/retryable jobs fetched per enrichment iteration (and upper bound per Stage 2B AI batch). |
 | `APPLYGATOR_AI_RPM` | `0` | Optional requests-per-minute pacing limit for Stage 2B `AIEnricher` (`0` = unlimited). |
-| `APPLYGATOR_GEMINI_API_KEY` | *(unset)* | Optional Google Gemini API key enabling Stage 2A `DecisionEnricher` (`gemini-decision-1`) when installed via `uv sync --extra decision`. |
+| `APPLYGATOR_GEMINI_API_KEY` | *(unset)* | **Required for enrichment:** Google Gemini API key powering Stage 2A `DecisionEnricher` (`gemini-decision-1`). Missing key or Decisions API errors fail fast (no silent fallback). |
 | `APPLYGATOR_DECISION_MODEL` | `gemini-decision-1` | Calibrated Gemini Decisions API model name used by `DecisionEnricher`. |
 | `APPLYGATOR_DECISION_RPM` | `0` | Optional requests-per-minute pacing limit for Stage 2A `DecisionEnricher` (`0` = unlimited; e.g., `15` for Gemini free tier). |
 | `APPLYGATOR_INTERNSHIP_PROBABILITY_THRESHOLD` | `0.25` | Minimum calibrated probability required to classify a posting as an internship (ATS `employment_type="intern"` always overrides to `true`). |
@@ -101,7 +103,7 @@ Settings load in priority order: environment variables (`APPLYGATOR_*`) → `.en
 | `APPLYGATOR_FRONTEND_DIST_DIR` | `frontend/dist` | Directory containing the compiled React SPA served at `/`. |
 | `APPLYGATOR_PORT` | `8000` | Host port mapped in `docker/docker-compose.yml`. |
 
-> **AI provider compatibility:** `AIEnricher` speaks the OpenAI `/chat/completions` JSON contract (defaulting to `https://api.openai.com/v1` and accepting a custom `base_url` programmatically for OpenAI-compatible endpoints such as Gemini, OpenRouter, or local Ollama). When `APPLYGATOR_AI_API_KEY` is unset, enrichment completes using deterministic rules only; when an AI call fails transiently (e.g., 503), deterministic fields are still persisted and ambiguous jobs remain retryable on the next cycle.
+> **AI provider compatibility:** Stage 2A `DecisionEnricher` (`google-genai`, core dependency) is required for enrichment and fails fast if `APPLYGATOR_GEMINI_API_KEY` is unset or the Decisions API fails (marking the job `failed` and raising directly). Stage 2B `AIEnricher` is optional and speaks the OpenAI `/chat/completions` JSON contract (defaulting to `https://api.openai.com/v1` and configurable via `APPLYGATOR_AI_BASE_URL` for Gemini, OpenRouter, or local Ollama); when a Stage 2B call fails transiently (e.g., 503), Stage 2A decision fields are still persisted and escalated jobs remain retryable on the next cycle.
 
 > **Per-company polling & on-demand refresh:** Each enabled company runs on its own APScheduler `IntervalTrigger` job using its `poll_interval_hours` override (falling back to `APPLYGATOR_DEFAULT_POLL_INTERVAL_HOURS`). On startup, next run times are seeded from SQLite `FetchRun` history (with staggered startup offsets for overdue or never-run companies), and live `next_scheduled_run_at` timestamps are exposed via `GET /api/v1/companies`. To trigger an immediate sync for all enabled companies, call `POST /api/v1/refresh`; to sync a single company on demand (or via the **Sync Now** button in the Companies & Health tab), call `POST /api/v1/refresh?company_id=<company_id>` (returns `202 Accepted`, `404 Not Found` if unknown, or `409 Conflict` if a sync is already running).
 
@@ -123,9 +125,6 @@ uv sync
 # Optional: install Chromium when using `custom_browser`
 uv sync --extra browser
 uv run playwright install chromium
-
-# Optional: install Google GenAI SDK when using Stage 2A `DecisionEnricher` (`gemini-decision-1`)
-uv sync --extra decision
 
 # Start the single-worker server (http://localhost:8000)
 uv run applygator serve
