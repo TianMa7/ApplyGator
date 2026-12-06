@@ -75,3 +75,9 @@ def migrate_sqlite_schema(conn: Connection) -> None:
 
     for index_ddl in _JOBS_V12_INDEXES:
         conn.execute(text(index_ddl))
+
+    companies_info = conn.execute(text("PRAGMA table_info(companies)")).fetchall()
+    if companies_info:
+        company_columns = {str(row[1]) for row in companies_info}
+        if "size_tier" not in company_columns:
+            conn.execute(text("ALTER TABLE companies ADD COLUMN size_tier VARCHAR(16)"))

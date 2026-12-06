@@ -135,6 +135,7 @@ export function JobFilters({ filters, companies, onChange, onReset }: JobFilters
       durationMonths: [...preset.filters.durationMonths],
       disciplines: [...preset.filters.disciplines],
       workplaceTypes: [...preset.filters.workplaceTypes],
+      countries: [...preset.filters.countries],
       sizeTiers: [...preset.filters.sizeTiers],
     });
   }

@@ -57,6 +57,10 @@ class _FakeContext:
     page_factory: Any
     closed: bool = False
     pages: list[_FakePage] = field(default_factory=list)
+    route_handlers: list[tuple[str, Any]] = field(default_factory=list)
+
+    async def route(self, pattern: str, handler: Any) -> None:
+        self.route_handlers.append((pattern, handler))
 
     async def new_page(self) -> _FakePage:
         page = self.page_factory()
@@ -122,10 +126,22 @@ class _FakePlaywrightManager:
         return pw
 
 
+def _mock_public_dns(monkeypatch: pytest.MonkeyPatch, ip: str = "93.184.216.34") -> None:
+    import socket
+
+    def _fake_getaddrinfo(
+        host: str, port: Any, *args: Any, **kwargs: Any
+    ) -> list[tuple[Any, ...]]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, int(port or 443)))]
+
+    monkeypatch.setattr("applygator.core.browser.socket.getaddrinfo", _fake_getaddrinfo)
+
+
 def _install_fake_playwright(
     monkeypatch: pytest.MonkeyPatch,
     manager: _FakePlaywrightManager,
 ) -> None:
+    _mock_public_dns(monkeypatch)
     pw_pkg = types.ModuleType("playwright")
     pw_async = types.ModuleType("playwright.async_api")
     pw_async.async_playwright = lambda: manager  # type: ignore[attr-defined]
@@ -348,7 +364,124 @@ async def test_missing_playwright_raises_only_on_fetch_not_import(
 
     reloaded = importlib.reload(importlib.import_module("applygator.core.browser"))
     assert issubclass(reloaded.PlaywrightBrowserBackend, reloaded.BrowserBackend)
+    _mock_public_dns(monkeypatch)
 
     backend: BrowserBackend = reloaded.PlaywrightBrowserBackend()
     with pytest.raises(RuntimeError, match="Playwright is not installed"):
         await backend.fetch_html("https://example.com/careers")
+
+
+@pytest.mark.parametrize(
+    "blocked_url",
+    [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ftp://example.com/file",
+        "http://localhost/admin",
+        "http://sub.localhost/admin",
+        "http://service.local/api",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://127.0.0.1:8000/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.5/internal",
+        "http://[::1]/secret",
+    ],
+)
+async def test_playwright_backend_blocks_non_public_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    blocked_url: str,
+) -> None:
+    manager = _FakePlaywrightManager(
+        lambda: _FakePlaywright(
+            lambda: _FakeBrowser(lambda: _FakeContext(lambda: _FakePage(url_to_html={})))
+        )
+    )
+    _install_fake_playwright(monkeypatch, manager)
+
+    async with PlaywrightBrowserBackend(max_concurrency=1) as backend:
+        with pytest.raises(ValueError, match="Blocked non-public URL"):
+            await backend.fetch_html(blocked_url)
+
+    # Browser must not even be launched for blocked URLs
+    assert manager.start_count == 0
+
+
+async def test_playwright_backend_blocks_private_dns_and_unresolvable_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    manager = _FakePlaywrightManager(
+        lambda: _FakePlaywright(
+            lambda: _FakeBrowser(lambda: _FakeContext(lambda: _FakePage(url_to_html={})))
+        )
+    )
+    _install_fake_playwright(monkeypatch, manager)
+
+    # Hostname resolving to a private IP must be rejected
+    _mock_public_dns(monkeypatch, ip="192.168.1.42")
+    async with PlaywrightBrowserBackend(max_concurrency=1) as backend:
+        with pytest.raises(ValueError, match="Blocked non-public URL"):
+            await backend.fetch_html("https://rebind.example/careers")
+
+    # Unresolvable hostname must be rejected
+    def _failing_dns(*args: Any, **kwargs: Any) -> list[tuple[Any, ...]]:
+        raise socket.gaierror("Name or service not known")
+
+    monkeypatch.setattr("applygator.core.browser.socket.getaddrinfo", _failing_dns)
+    async with PlaywrightBrowserBackend(max_concurrency=1) as backend:
+        with pytest.raises(ValueError, match="Blocked non-public URL"):
+            await backend.fetch_html("https://nonexistent.invalid/careers")
+
+    assert manager.start_count == 0
+
+
+async def test_playwright_context_route_aborts_non_public_subrequests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_contexts: list[_FakeContext] = []
+
+    def make_context() -> _FakeContext:
+        ctx = _FakeContext(page_factory=lambda: _FakePage(url_to_html={}))
+        created_contexts.append(ctx)
+        return ctx
+
+    manager = _FakePlaywrightManager(
+        lambda: _FakePlaywright(lambda: _FakeBrowser(make_context))
+    )
+    _install_fake_playwright(monkeypatch, manager)
+
+    async with PlaywrightBrowserBackend(max_concurrency=1) as backend:
+        await backend.fetch_html("https://example.com/careers")
+
+    assert len(created_contexts) == 1
+    assert len(created_contexts[0].route_handlers) == 1
+    pattern, handler = created_contexts[0].route_handlers[0]
+    assert pattern == "**/*"
+
+    class _FakeRoute:
+        def __init__(self, req_url: str) -> None:
+            self.request = types.SimpleNamespace(url=req_url)
+            self.aborted = False
+            self.continued = False
+
+        async def abort(self) -> None:
+            self.aborted = True
+
+        async def continue_(self) -> None:
+            self.continued = True
+
+    blocked_route = _FakeRoute("http://169.254.169.254/latest/meta-data/")
+    await handler(blocked_route)
+    assert blocked_route.aborted is True
+    assert blocked_route.continued is False
+
+    file_route = _FakeRoute("file:///etc/passwd")
+    await handler(file_route)
+    assert file_route.aborted is True
+    assert file_route.continued is False
+
+    public_route = _FakeRoute("https://cdn.example.com/app.js")
+    await handler(public_route)
+    assert public_route.aborted is False
+    assert public_route.continued is True

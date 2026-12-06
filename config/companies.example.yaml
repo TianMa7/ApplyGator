@@ -79,7 +79,7 @@ companies:
     enabled: false
     poll_interval_hours: 12
 
-  # 6. JS-rendered custom career pages (requires Playwright / `:full` Docker image)
+  # 6. JS-rendered custom career pages (requires Playwright; included in the runtime Docker image)
   - id: northstar_browser
     name: Northstar Robotics (Custom Browser)
     careers_url: https://careers.northstar.example/careers

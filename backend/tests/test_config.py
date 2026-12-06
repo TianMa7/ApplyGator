@@ -57,7 +57,9 @@ def test_decision_settings_defaults_and_overrides(
     monkeypatch.setenv("APPLYGATOR_DECISION_RPM", "15")
 
     overridden = AppSettings(_env_file=None, settings_config_path=str(empty_yaml))  # type: ignore[call-arg]
-    assert overridden.gemini_api_key == "test-gemini-key"
+    assert overridden.gemini_api_key is not None
+    assert overridden.gemini_api_key.get_secret_value() == "test-gemini-key"
+    assert "test-gemini-key" not in repr(overridden)
     assert overridden.decision_model == "gemini-decision-2"
     assert overridden.internship_probability_threshold == 0.4
     assert (

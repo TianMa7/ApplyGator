@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -16,8 +17,11 @@ from applygator.core.browser import BrowserBackend, PlaywrightBrowserBackend, Wa
 from applygator.core.config import CompanyConfig
 from applygator.core.html import html_to_text
 from applygator.core.schemas import FetchOutcome, FetchStats, RawJob
+from applygator.fetchers.ats._utils import normalize_workplace_type
 from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
+
+logger = logging.getLogger(__name__)
 
 _VALID_WAIT_UNTIL = frozenset({"commit", "domcontentloaded", "load", "networkidle"})
 _LOCATION_SPLIT_RE = re.compile(r"\s*[;|]\s*")
@@ -82,6 +86,15 @@ def _is_valid_http_url(url: str | None) -> bool:
         return False
     parsed = urlparse(url.strip())
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _origin(url: str | None) -> tuple[str, str] | None:
+    if not url:
+        return None
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+    return (parsed.scheme.lower(), parsed.hostname.lower())
 
 
 def _node_text(node: LexborNode | None) -> str | None:
@@ -206,6 +219,7 @@ def _parse_listings_html(
             if selectors.work_type_selector
             else None
         )
+        workplace_type = normalize_workplace_type(work_type_hint)
         raw_description = (
             _node_rich_text(card.css_first(selectors.description_selector))
             if selectors.description_selector
@@ -231,6 +245,7 @@ def _parse_listings_html(
                 locations=locations,
                 department=department,
                 employment_type=employment_type,
+                workplace_type=workplace_type,
                 work_type_hint=work_type_hint,
                 posted_date=posted_date,
             )
@@ -316,24 +331,50 @@ class CustomBrowserFetcher(BaseFetcher):
                 if isinstance(detail_wait, str) and detail_wait.strip()
                 else None
             )
-            enriched_jobs: list[RawJob] = []
-            for job in jobs:
-                detail_html = await backend.fetch_html(
-                    job.canonical_url,
-                    wait_for_selector=detail_wait_arg,
-                    timeout_ms=timeout_ms,
-                    wait_until=wait_until,
-                )
-                pages_fetched += 1
-                detail_text = await asyncio.to_thread(
-                    _parse_detail_description,
-                    detail_html,
-                    selectors.detail_description_selector,
-                )
+            allow_cross_origin = bool(company.config.get("allow_cross_origin_details", False))
+            allowed_origins = {
+                origin
+                for origin in (_origin(base_url), _origin(company.careers_url))
+                if origin is not None
+            }
+
+            async def _fetch_detail(job: RawJob) -> tuple[RawJob, int]:
+                if not allow_cross_origin and _origin(job.canonical_url) not in allowed_origins:
+                    logger.warning(
+                        "Skipping cross-origin detail URL for %s: %s",
+                        company.id,
+                        job.canonical_url,
+                    )
+                    return job, 0
+                try:
+                    detail_html = await backend.fetch_html(
+                        job.canonical_url,
+                        wait_for_selector=detail_wait_arg,
+                        timeout_ms=timeout_ms,
+                        wait_until=wait_until,
+                    )
+                    detail_text = await asyncio.to_thread(
+                        _parse_detail_description,
+                        detail_html,
+                        selectors.detail_description_selector,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Detail page fetch failed for %s (%s): %s",
+                        company.id,
+                        job.canonical_url,
+                        exc,
+                    )
+                    return job, 0
                 if detail_text:
                     job = job.model_copy(update={"raw_description": detail_text})
-                enriched_jobs.append(job)
-            jobs = enriched_jobs
+                return job, 1
+
+            detail_results = await asyncio.gather(*(_fetch_detail(job) for job in jobs))
+            jobs = [updated_job for updated_job, _ in detail_results]
+            pages_fetched += sum(fetched for _, fetched in detail_results)
 
         return jobs, pages_fetched
 

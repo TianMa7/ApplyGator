@@ -27,16 +27,19 @@ def _ensure_sqlite_dir(database_url: str) -> None:
 def create_engine_and_sessionmaker(
     database_url: str,
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
-    """Create async SQLAlchemy engine and sessionmaker with SQLite WAL & FK enabled."""
+    """Create async SQLAlchemy engine and sessionmaker with SQLite WAL, FK & busy_timeout."""
     _ensure_sqlite_dir(database_url)
     engine = create_async_engine(database_url, echo=False)
 
-    @event.listens_for(engine.sync_engine, "connect")
-    def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+    if make_url(database_url).drivername.startswith("sqlite"):
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.close()
 
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
     return engine, sessionmaker

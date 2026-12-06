@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from urllib.parse import urlencode, urlparse
@@ -187,6 +188,18 @@ def _parse_job(item: dict[str, Any]) -> RawJob | None:
     )
 
 
+def _parse_jobs_batch(raw_items: list[Any]) -> list[RawJob]:
+    """Parse a batch of Lever postings into RawJob objects."""
+    jobs: list[RawJob] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        parsed = _parse_job(item)
+        if parsed is not None:
+            jobs.append(parsed)
+    return jobs
+
+
 @register_fetcher("lever")
 class LeverFetcher(BaseFetcher):
     """Stateless fetcher for Lever public Postings API."""
@@ -218,12 +231,7 @@ class LeverFetcher(BaseFetcher):
             if not payload:
                 break
 
-            for item in payload:
-                if not isinstance(item, dict):
-                    continue
-                parsed = _parse_job(item)
-                if parsed is not None:
-                    jobs.append(parsed)
+            jobs.extend(await asyncio.to_thread(_parse_jobs_batch, payload))
 
             if len(payload) < page_size:
                 break

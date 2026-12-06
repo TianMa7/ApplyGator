@@ -119,6 +119,7 @@ async def test_custom_browser_parses_fixture_and_invariants() -> None:
     assert j1.department == "Autonomy"
     assert j1.employment_type == "Full-time"
     assert j1.work_type_hint == "Hybrid"
+    assert j1.workplace_type == "hybrid"
     assert j1.posted_date == datetime(2025, 3, 1, 15, 30, 0, tzinfo=UTC)
     assert "window.__tracking" not in j1.raw_description
     assert "<p>" not in j1.raw_description
@@ -134,6 +135,7 @@ async def test_custom_browser_parses_fixture_and_invariants() -> None:
     assert j2.department == "Infrastructure"
     assert j2.employment_type == "Internship"
     assert j2.work_type_hint == "Onsite"
+    assert j2.workplace_type == "onsite"
     assert j2.posted_date == datetime(2025, 3, 10, 0, 0, 0, tzinfo=UTC)
     assert ".hidden" not in j2.raw_description
     assert "Develop telemetry ingestion APIs" in j2.raw_description
@@ -147,6 +149,7 @@ async def test_custom_browser_parses_fixture_and_invariants() -> None:
     assert j3.location == "Remote - US"
     assert j3.department == "Design"
     assert j3.work_type_hint == "Remote"
+    assert j3.workplace_type == "remote"
     assert j3.posted_date is None
 
 
@@ -192,6 +195,98 @@ async def test_custom_browser_fetches_detail_pages_when_enabled() -> None:
     assert "ROS2" in desc
     assert "console.log" not in desc
     assert "Navigation Bar" not in desc
+
+
+async def test_custom_browser_detail_pages_same_origin_and_concurrent_resilience() -> None:
+    import asyncio
+
+    careers_url = "https://northstar.example/careers/"
+    ok_detail_url = "https://northstar.example/careers/jobs/ok-1"
+    fail_detail_url = "https://northstar.example/careers/jobs/fail-2"
+    cross_origin_url = "https://evil.example/careers/jobs/x-3"
+
+    listing_html = f"""
+    <section>
+      <article class="job-card" data-job-id="ok-1">
+        <h2 class="job-title"><a href="{ok_detail_url}">Engineer One</a></h2>
+        <p class="job-description">Summary 1</p>
+      </article>
+      <article class="job-card" data-job-id="fail-2">
+        <h2 class="job-title"><a href="{fail_detail_url}">Engineer Two</a></h2>
+        <p class="job-description">Summary 2</p>
+      </article>
+      <article class="job-card" data-job-id="x-3">
+        <h2 class="job-title"><a href="{cross_origin_url}">Engineer Three</a></h2>
+        <p class="job-description">Summary 3</p>
+      </article>
+    </section>
+    """
+
+    class _ConcurrentFakeBackend(BrowserBackend):
+        def __init__(self) -> None:
+            super().__init__(max_concurrency=2)
+            self.urls_fetched: list[str] = []
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        async def _fetch_html_impl(
+            self,
+            url: str,
+            *,
+            wait_for_selector: str | None = None,
+            timeout_ms: int | None = None,
+            wait_until: WaitUntil | None = None,
+        ) -> str:
+            self.urls_fetched.append(url)
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                await asyncio.sleep(0.01)
+                if url == careers_url:
+                    return listing_html
+                if url == ok_detail_url:
+                    return "<div class='job-detail-description'>Full description 1</div>"
+                if url == fail_detail_url:
+                    raise RuntimeError("Transient detail timeout")
+                if url == cross_origin_url:
+                    return "<div class='job-detail-description'>Cross origin detail</div>"
+                raise RuntimeError(f"Unexpected URL: {url}")
+            finally:
+                self.in_flight -= 1
+
+    backend = _ConcurrentFakeBackend()
+    company = CompanyConfig(
+        id="northstar_resilient",
+        name="Northstar Robotics",
+        careers_url=careers_url,
+        fetcher_type="custom_browser",
+        config={"fetch_detail_pages": True},
+    )
+
+    outcome = await CustomBrowserFetcher(browser_backend=backend).fetch(company)
+    assert outcome.error is None
+    assert len(outcome.jobs) == 3
+    # Listing + ok_detail_url succeeded; fail_detail_url failed gracefully; cross_origin skipped
+    assert outcome.stats.pages_fetched == 2
+    assert outcome.jobs[0].raw_description == "Full description 1"
+    assert outcome.jobs[1].raw_description == "Summary 2"
+    assert outcome.jobs[2].raw_description == "Summary 3"
+    assert cross_origin_url not in backend.urls_fetched
+    assert backend.max_in_flight <= 2
+
+    # When allow_cross_origin_details=True, cross-origin detail URL is fetched
+    backend_allow = _ConcurrentFakeBackend()
+    company_allow = CompanyConfig(
+        id="northstar_cross_origin",
+        name="Northstar Robotics",
+        careers_url=careers_url,
+        fetcher_type="custom_browser",
+        config={"fetch_detail_pages": True, "allow_cross_origin_details": True},
+    )
+    outcome_allow = await CustomBrowserFetcher(browser_backend=backend_allow).fetch(company_allow)
+    assert outcome_allow.error is None
+    assert outcome_allow.jobs[2].raw_description == "Cross origin detail"
+    assert cross_origin_url in backend_allow.urls_fetched
 
 
 async def test_custom_browser_handles_invalid_url_and_backend_errors() -> None:

@@ -115,3 +115,65 @@ async def test_http_client_does_not_retry_404_and_raises_after_exhaustion(
         await client.get_text("https://example.com/error")
     assert fake_session.get.await_count == 3
     assert sleeps == [0.1, 0.2]
+
+
+async def test_http_client_fails_fast_when_retry_after_exceeds_max(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("applygator.core.http.asyncio.sleep", _fake_sleep)
+
+    fake_session = AsyncMock()
+    fake_session.get = AsyncMock(
+        return_value=_FakeResponse(429, headers={"Retry-After": "3600"})
+    )
+
+    client = HttpClient(max_retries=3, backoff_base=0.5, max_retry_after=60.0)
+    client._session = fake_session
+
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        await client.get_json("https://example.com/rate-limited")
+    assert fake_session.get.await_count == 1
+    assert sleeps == []
+
+
+async def test_http_client_retries_transient_transport_errors_with_capped_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    sleeps: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("applygator.core.http.asyncio.sleep", _fake_sleep)
+
+    fake_session = AsyncMock()
+    fake_session.get = AsyncMock(
+        side_effect=[
+            ConnectionError("reset by peer"),
+            TimeoutError("read timed out"),
+            _FakeResponse(200, text="ok"),
+        ]
+    )
+
+    client = HttpClient(max_retries=3, backoff_base=2.0, max_retry_after=3.0)
+    client._session = fake_session
+
+    text = await client.get_text("https://example.com/flaky")
+    assert text == "ok"
+    assert fake_session.get.await_count == 3
+    assert sleeps == [2.0, 3.0]
+
+    # CancelledError must propagate immediately without retrying
+    sleeps.clear()
+    fake_session.get = AsyncMock(side_effect=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await client.get_text("https://example.com/cancelled")
+    assert fake_session.get.await_count == 1
+    assert sleeps == []

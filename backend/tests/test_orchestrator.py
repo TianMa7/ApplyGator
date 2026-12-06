@@ -273,3 +273,141 @@ async def test_shutdown_clears_pending_scheduled_queue_without_unawaited_corouti
     assert orchestrator.pending_scheduled_ids == ()
     assert orchestrator.drain_task is None
     assert orchestrator.background_task is None
+
+
+async def test_orchestrator_emits_run_finished_with_error_when_enrichment_fails(
+    repo_and_engine,
+) -> None:
+    repo, _ = repo_and_engine
+
+    @register_fetcher("test_orch_enrich_fail")
+    class _SingleJobFetcher(BaseFetcher):
+        async def fetch(self, company: CompanyConfig) -> FetchOutcome:
+            return FetchOutcome(
+                jobs=[
+                    RawJob(
+                        external_job_id=f"{company.id}-1",
+                        canonical_url=f"https://{company.id}.example.com/jobs/1",
+                        title="Robotics Intern",
+                        raw_description="Build autonomy stacks.",
+                        location="Toronto, ON",
+                    )
+                ]
+            )
+
+    companies = [_company("alpha", "test_orch_enrich_fail")]
+    await repo.upsert_companies(companies)
+
+    bus = EventBus(max_queue_size=50, heartbeat_interval=5.0)
+    events: list[dict[str, object]] = []
+
+    async def _collect() -> None:
+        async for evt in bus.subscribe():
+            events.append(evt)
+            if evt.get("type") == "run_finished":
+                break
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0)
+
+    class _FailingPipeline:
+        async def run(self) -> int:
+            raise RuntimeError("503 Gemini Decision API unavailable")
+
+    orchestrator = SyncOrchestrator(
+        repository=repo,
+        enrichment=_FailingPipeline(),  # type: ignore[arg-type]
+        settings=AppSettings(),
+        event_bus=bus,
+    )
+
+    with pytest.raises(RuntimeError, match="503 Gemini Decision API unavailable"):
+        await orchestrator.run_once(companies)
+
+    await asyncio.wait_for(collector, timeout=2.0)
+
+    finished_events = [e for e in events if e.get("type") == "run_finished"]
+    assert len(finished_events) == 1
+    assert finished_events[0]["runs"] == 1
+    assert "503 Gemini Decision API unavailable" in str(finished_events[0]["error"])
+    assert orchestrator.is_running is False
+
+
+async def test_orchestrator_continues_past_per_company_storage_error(
+    repo_and_engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _ = repo_and_engine
+
+    @register_fetcher("test_orch_storage_err")
+    class _OkFetcher(BaseFetcher):
+        async def fetch(self, company: CompanyConfig) -> FetchOutcome:
+            return FetchOutcome(
+                jobs=[
+                    RawJob(
+                        external_job_id=f"{company.id}-1",
+                        canonical_url=f"https://{company.id}.example.com/jobs/1",
+                        title="Software Engineer",
+                        raw_description="Full-time role.",
+                        location="Remote",
+                    )
+                ]
+            )
+
+    companies = [
+        _company("alpha", "test_orch_storage_err"),
+        _company("beta", "test_orch_storage_err"),
+    ]
+    await repo.upsert_companies(companies)
+
+    original_sync = repo.sync_fetch_outcome
+
+    async def _flaky_sync(company_id: str, *args, **kwargs):
+        if company_id == "alpha":
+            raise RuntimeError("sqlite database is locked")
+        return await original_sync(company_id, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "sync_fetch_outcome", _flaky_sync)
+
+    bus = EventBus(max_queue_size=50, heartbeat_interval=5.0)
+    events: list[dict[str, object]] = []
+
+    async def _collect() -> None:
+        async for evt in bus.subscribe():
+            events.append(evt)
+            if evt.get("type") == "run_finished":
+                break
+
+    collector = asyncio.create_task(_collect())
+    await asyncio.sleep(0)
+
+    pipeline = EnrichmentPipeline(
+        repository=repo,
+        ai_enricher=AIEnricher(api_key=None),
+        decision_enricher=make_stub_decision_enricher(),
+    )
+    orchestrator = SyncOrchestrator(
+        repository=repo,
+        enrichment=pipeline,
+        settings=AppSettings(),
+        event_bus=bus,
+    )
+
+    runs = await orchestrator.run_once(companies)
+    await asyncio.wait_for(collector, timeout=2.0)
+
+    assert [r.company_id for r in runs] == ["beta"]
+    assert runs[0].status == FetchRunStatus.SUCCESS
+
+    company_finished = [e for e in events if e.get("type") == "company_finished"]
+    assert len(company_finished) == 2
+    assert company_finished[0]["company_id"] == "alpha"
+    assert company_finished[0]["status"] == "failed"
+    assert "sqlite database is locked" in str(company_finished[0].get("error", ""))
+    assert company_finished[1]["company_id"] == "beta"
+    assert company_finished[1]["status"] == "success"
+
+    run_finished = [e for e in events if e.get("type") == "run_finished"]
+    assert len(run_finished) == 1
+    assert run_finished[0] == {"type": "run_finished", "runs": 1}
+

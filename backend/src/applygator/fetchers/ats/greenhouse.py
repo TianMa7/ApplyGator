@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -25,6 +26,8 @@ from applygator.fetchers.ats._utils import (
 )
 from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
+
+logger = logging.getLogger(__name__)
 
 _API_BASE = "https://boards-api.greenhouse.io/v1/boards"
 _PAY_TRANSPARENCY_CONCURRENCY = 5
@@ -244,6 +247,26 @@ def _parse_job(
     )
 
 
+def _parse_jobs_batch(
+    raw_items: list[dict[str, Any]],
+    board_token: str,
+    detail_map: dict[str, dict[str, Any]],
+) -> list[RawJob]:
+    """Parse a batch of Greenhouse job items into RawJob objects."""
+    jobs: list[RawJob] = []
+    for item in raw_items:
+        raw_id = item.get("id")
+        job_id = str(raw_id).strip() if raw_id is not None else ""
+        parsed = _parse_job(
+            item,
+            board_token,
+            detail_payload=detail_map.get(job_id),
+        )
+        if parsed is not None:
+            jobs.append(parsed)
+    return jobs
+
+
 @register_fetcher("greenhouse")
 class GreenhouseFetcher(BaseFetcher):
     """Stateless fetcher for Greenhouse public Job Board API."""
@@ -260,13 +283,24 @@ class GreenhouseFetcher(BaseFetcher):
         """Fetch per-job pay transparency details bounded by a semaphore."""
         semaphore = asyncio.Semaphore(_PAY_TRANSPARENCY_CONCURRENCY)
         details: dict[str, dict[str, Any]] = {}
+        failed_count = 0
 
         async def _fetch_one(job_id: str) -> None:
+            nonlocal failed_count
             detail_url = f"{_API_BASE}/{board_token}/jobs/{job_id}?pay_transparency=true"
             async with semaphore:
                 try:
                     response = await client.get_json(detail_url)
-                except Exception:
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    failed_count += 1
+                    logger.debug(
+                        "Greenhouse pay transparency fetch failed for %s/%s: %s",
+                        board_token,
+                        job_id,
+                        exc,
+                    )
                     return
             if isinstance(response, dict):
                 details[job_id] = response
@@ -283,6 +317,17 @@ class GreenhouseFetcher(BaseFetcher):
                 unique_ids.append(job_id)
 
         await asyncio.gather(*(_fetch_one(job_id) for job_id in unique_ids))
+        if failed_count > 0:
+            logger.warning(
+                "Greenhouse pay transparency fetch failed for %d/%d jobs on board %s",
+                failed_count,
+                len(unique_ids),
+                board_token,
+            )
+        if len(unique_ids) >= 5 and failed_count == len(unique_ids):
+            raise RuntimeError(
+                f"All {len(unique_ids)} Greenhouse detail fetches failed for {board_token}"
+            )
         return details
 
     async def fetch(self, company: CompanyConfig) -> FetchOutcome:
@@ -333,17 +378,7 @@ class GreenhouseFetcher(BaseFetcher):
                         else {}
                     )
 
-            jobs: list[RawJob] = []
-            for item in raw_items:
-                raw_id = item.get("id")
-                job_id = str(raw_id).strip() if raw_id is not None else ""
-                parsed = _parse_job(
-                    item,
-                    board_token,
-                    detail_payload=detail_map.get(job_id),
-                )
-                if parsed is not None:
-                    jobs.append(parsed)
+            jobs = await asyncio.to_thread(_parse_jobs_batch, raw_items, board_token, detail_map)
 
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             return FetchOutcome(

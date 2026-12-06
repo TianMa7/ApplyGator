@@ -352,3 +352,38 @@ async def test_workday_error_handling() -> None:
     assert err_shape.error is not None
     assert "missing 'jobPostings' list" in err_shape.error
     assert err_shape.jobs == []
+
+
+async def test_workday_fails_when_all_detail_fetches_fail_for_five_or_more_jobs() -> None:
+    mock_client = AsyncMock(spec=HttpClient)
+    mock_client.post_json = AsyncMock(
+        return_value={
+            "total": 5,
+            "jobPostings": [
+                {
+                    "title": f"Engineer {i}",
+                    "externalPath": f"/job/SF/Engineer-{i}_REQ-{i}",
+                    "bulletFields": [f"REQ-{i}"],
+                }
+                for i in range(5)
+            ],
+        }
+    )
+    mock_client.get_json = AsyncMock(side_effect=RuntimeError("503 Service Unavailable"))
+
+    company = CompanyConfig(
+        id="wd_all_fail",
+        name="Acme Corp",
+        careers_url="https://acme.wd5.myworkdayjobs.com/External",
+        fetcher_type="workday",
+        config={
+            "host": "acme.wd5.myworkdayjobs.com",
+            "site": "External",
+            "fetch_details": True,
+        },
+    )
+
+    outcome = await WorkdayFetcher(http_client=mock_client).fetch(company)
+    assert outcome.error is not None
+    assert "All 5 Workday detail fetches failed" in outcome.error
+    assert outcome.jobs == []

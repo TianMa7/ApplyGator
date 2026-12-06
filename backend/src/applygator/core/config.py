@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -16,6 +16,15 @@ from pydantic_settings import (
 )
 
 CompanySizeTier = Literal["1-50", "51-200", "201-1000", "1000+"]
+
+
+def unwrap_secret(value: SecretStr | str | None) -> str | None:
+    """Safely extract raw string from a SecretStr (or plain str) if present."""
+    if value is None:
+        return None
+    if isinstance(value, SecretStr):
+        return value.get_secret_value()
+    return value
 
 
 class CompanyConfig(BaseModel):
@@ -83,12 +92,13 @@ class AppSettings(BaseSettings):
     settings_config_path: str = "config/settings.yaml"
     default_poll_interval_hours: int = 6
     browser_concurrency: int = 2
-    ai_api_key: str | None = None
+    api_token: SecretStr | None = None
+    ai_api_key: SecretStr | None = None
     ai_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
     ai_batch_size: int = 20
     ai_rpm: float = 0.0
-    gemini_api_key: str | None = None
+    gemini_api_key: SecretStr | None = None
     decision_model: str = "gemini-decision-1"
     decision_rpm: float = 0.0
     internship_probability_threshold: float = 0.25

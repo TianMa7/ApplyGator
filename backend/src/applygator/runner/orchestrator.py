@@ -119,49 +119,74 @@ class SyncOrchestrator:
             {"type": "run_started", "companies": [c.id for c in enabled]}
         )
         results: list[FetchRunRead] = []
+        run_error: str | None = None
 
-        for company in enabled:
-            started_at = datetime.now(UTC)
-            await self._events.publish(
-                {"type": "company_started", "company_id": company.id}
-            )
-            try:
-                fetcher = get_fetcher(
-                    company.fetcher_type,
-                    browser_backend=self._browser_backend,
+        try:
+            for company in enabled:
+                started_at = datetime.now(UTC)
+                await self._events.publish(
+                    {"type": "company_started", "company_id": company.id}
                 )
-                outcome = await fetcher.fetch(company)
-            except Exception as exc:
-                logger.exception("Fetcher failed for company %s", company.id)
-                outcome = FetchOutcome(error=str(exc))
+                try:
+                    fetcher = get_fetcher(
+                        company.fetcher_type,
+                        browser_backend=self._browser_backend,
+                    )
+                    outcome = await fetcher.fetch(company)
+                except Exception as exc:
+                    logger.exception("Fetcher failed for company %s", company.id)
+                    outcome = FetchOutcome(error=str(exc))
 
-            run_record = await self._repo.sync_fetch_outcome(
-                company_id=company.id,
-                outcome=outcome,
-                started_at=started_at,
-                anomaly_drop_threshold=self._settings.anomaly_drop_threshold,
-                anomaly_min_active_jobs=self._settings.anomaly_min_active_jobs,
-                expiration_missed_runs=self._settings.expiration_missed_runs,
-            )
-            results.append(run_record)
+                try:
+                    run_record = await self._repo.sync_fetch_outcome(
+                        company_id=company.id,
+                        outcome=outcome,
+                        started_at=started_at,
+                        anomaly_drop_threshold=self._settings.anomaly_drop_threshold,
+                        anomaly_min_active_jobs=self._settings.anomaly_min_active_jobs,
+                        expiration_missed_runs=self._settings.expiration_missed_runs,
+                    )
+                except Exception as exc:
+                    logger.exception("Storage sync failed for company %s", company.id)
+                    await self._events.publish(
+                        {
+                            "type": "company_finished",
+                            "company_id": company.id,
+                            "status": "failed",
+                            "jobs_found": 0,
+                            "new_jobs": 0,
+                            "error": str(exc),
+                        }
+                    )
+                    continue
+
+                results.append(run_record)
+                await self._events.publish(
+                    {
+                        "type": "company_finished",
+                        "company_id": company.id,
+                        "status": run_record.status.value,
+                        "jobs_found": run_record.jobs_found,
+                        "new_jobs": run_record.new_jobs,
+                    }
+                )
+
+            enriched_count = await self._enrichment.run()
             await self._events.publish(
-                {
-                    "type": "company_finished",
-                    "company_id": company.id,
-                    "status": run_record.status.value,
-                    "jobs_found": run_record.jobs_found,
-                    "new_jobs": run_record.new_jobs,
-                }
+                {"type": "enrichment_finished", "enriched_count": enriched_count}
             )
-
-        enriched_count = await self._enrichment.run()
-        await self._events.publish(
-            {"type": "enrichment_finished", "enriched_count": enriched_count}
-        )
-        await self._events.publish(
-            {"type": "run_finished", "runs": len(results)}
-        )
-        return results
+            return results
+        except Exception as exc:
+            run_error = str(exc)
+            raise
+        finally:
+            finished_event: dict[str, Any] = {
+                "type": "run_finished",
+                "runs": len(results),
+            }
+            if run_error is not None:
+                finished_event["error"] = run_error
+            await self._events.publish(finished_event)
 
     async def _execute_guarded(
         self,

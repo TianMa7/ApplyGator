@@ -155,12 +155,13 @@ def test_detect_ashby_url_and_html() -> None:
     assert direct.ats_type == "ashby"
     assert direct.token == "linear"
     assert direct.api_url == "https://api.ashbyhq.com/posting-api/job-board/linear"
-    assert direct.config_hints == {"board_name": "linear"}
+    assert direct.config_hints == {"job_board_name": "linear"}
 
     html = '<iframe src="https://jobs.ashbyhq.com/notion?embed"></iframe>'
     embedded = detect_ats_details("https://notion.so/careers", html)
     assert embedded.ats_type == "ashby"
     assert embedded.token == "notion"
+    assert embedded.config_hints == {"job_board_name": "notion"}
 
 
 def test_detect_workday_board_and_cxs() -> None:
@@ -757,7 +758,7 @@ def test_cli_dev_inspect_workday_probes_limit_1_and_formats_yaml_snippet(
     monkeypatch.setattr(HttpClient, "__aexit__", _fake_aexit)
     monkeypatch.setattr(HttpClient, "post_json", _fake_post_json)
     monkeypatch.setattr(
-        "applygator.cli.save_snapshot",
+        "applygator.devtools.inspector.save_snapshot",
         lambda slug, content, ext="json", fixtures_root=tmp_path: save_snapshot(
             slug, content, ext=ext, fixtures_root=tmp_path
         ),
@@ -957,4 +958,213 @@ async def test_execute_re_enrich_respects_company_limit_missing_and_force(tmp_pa
         assert by_ext["b1"].decision_model_version is None
     finally:
         await engine2.dispose()
+
+
+def test_save_snapshot_sanitizes_and_enforces_containment(tmp_path: Path) -> None:
+    fixtures_root = tmp_path / "fixtures"
+    fixtures_root.mkdir()
+
+    # Path traversal characters in company_id are sanitized to a safe slug inside fixtures_root.
+    saved = save_snapshot(
+        "../../etc/passwd",
+        "<html><body>Safe</body></html>",
+        fixtures_root=fixtures_root,
+    )
+    assert saved == fixtures_root / "etc_passwd" / "snapshot.html"
+    assert saved.resolve().is_relative_to(fixtures_root.resolve())
+
+    # Symlink escaping fixtures_root is rejected with ValueError.
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    escape_link = fixtures_root / "escape"
+    escape_link.symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes fixtures root"):
+        save_snapshot("escape", "<html></html>", fixtures_root=fixtures_root)
+
+    # Path traversal in extension is rejected with ValueError.
+    with pytest.raises(ValueError, match="escapes fixtures root"):
+        save_snapshot(
+            "acme",
+            "<html></html>",
+            ext="html/../../../evil",
+            fixtures_root=fixtures_root,
+        )
+
+
+def test_cli_serve_defaults_to_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
+    from applygator.cli import app as cli_app
+    from typer.testing import CliRunner
+
+    captured: dict[str, Any] = {}
+
+    def _fake_uvicorn_run(app_target: str, **kwargs: Any) -> None:
+        captured["app_target"] = app_target
+        captured.update(kwargs)
+
+    monkeypatch.setattr("applygator.cli.uvicorn.run", _fake_uvicorn_run)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_app, ["serve"])
+    assert result.exit_code == 0
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 8000
+    assert captured["workers"] == 1
+
+
+def test_cli_dev_inspect_logs_warning_on_workday_probe_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from applygator.cli import app as cli_app
+    from applygator.devtools.inspector import AtsDetectionResult, InspectResult
+    from typer.testing import CliRunner
+
+    careers_url = "https://acme.wd5.myworkdayjobs.com/en-US/External/"
+
+    async def _failing_workday(*args: Any, **kwargs: Any) -> str:
+        raise RuntimeError("Workday 503 unavailable")
+
+    async def _fake_inspect_careers_url(
+        url: str, *, company_id: str | None = None
+    ) -> InspectResult:
+        return InspectResult(
+            company_id=company_id or "acme",
+            careers_url=url,
+            detection=AtsDetectionResult(ats_type="workday"),
+            snapshot_path=tmp_path / "acme" / "snapshot.html",
+            snapshot_format="html",
+        )
+
+    monkeypatch.setattr("applygator.cli._inspect_workday_url", _failing_workday)
+    monkeypatch.setattr("applygator.cli.inspect_careers_url", _fake_inspect_careers_url)
+
+    runner = CliRunner()
+    with caplog.at_level(logging.WARNING, logger="applygator.cli"):
+        result = runner.invoke(cli_app, ["dev", "inspect", careers_url])
+
+    assert result.exit_code == 0
+    assert "Detected ATS: workday" in result.output
+    assert any(
+        "Workday probe failed" in rec.message and "Workday 503 unavailable" in rec.message
+        for rec in caplog.records
+    )
+
+
+async def test_execute_re_enrich_streams_batches_without_n_plus_1_get_job(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from applygator.cli import execute_re_enrich
+    from applygator.core.config import AppSettings, CompanyConfig
+    from applygator.core.storage import (
+        StorageRepository,
+        create_engine_and_sessionmaker,
+        init_db,
+    )
+    from applygator.enricher import AIEnricher, DecisionEnricher
+
+    db_path = tmp_path / "re_enrich_stream.db"
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        ai_batch_size=2,
+    )
+
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url)
+    await init_db(engine)
+    repo = StorageRepository(sessionmaker)
+    await repo.upsert_companies(
+        [
+            CompanyConfig(
+                id="streamco",
+                name="Stream Co",
+                careers_url="https://streamco.example.com/careers",
+                fetcher_type="greenhouse",
+            )
+        ]
+    )
+    now = datetime.now(UTC)
+    await repo.sync_fetch_outcome(
+        "streamco",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id=f"s{i}",
+                    canonical_url=f"https://streamco.example.com/jobs/s{i}",
+                    title=f"Software Intern {i}",
+                    raw_description=f"Summer 2027 4-month co-op role {i}",
+                )
+                for i in range(1, 6)
+            ]
+        ),
+        now,
+    )
+    await engine.dispose()
+
+    async def _forbid_get_job(self: StorageRepository, job_id: int) -> Any:
+        raise AssertionError(f"N+1 StorageRepository.get_job({job_id}) should not be called")
+
+    monkeypatch.setattr(StorageRepository, "get_job", _forbid_get_job)
+
+    class _FakeDecisions:
+        async def decide(
+            self, *, model: str, contents: str, questions: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            return {
+                "answers": [
+                    {"id": "is_internship", "probability": 0.90},
+                    {"id": "term_summer_2027", "probability": 0.85},
+                    {"id": "dur_4m", "probability": 0.80},
+                    {"id": "disc_software", "probability": 0.90},
+                    {"id": "workplace_type", "choice": "remote", "confidence": 0.90},
+                    {"id": "mentions_pay", "probability": 0.10},
+                    {"id": "mentions_specific_dates", "probability": 0.10},
+                ]
+            }
+
+    class _FakeGenAI:
+        def __init__(self) -> None:
+            decisions = _FakeDecisions()
+
+            class _Aio:
+                def __init__(self, d: _FakeDecisions) -> None:
+                    self.decisions = d
+
+            self.aio = _Aio(decisions)
+
+    decision = DecisionEnricher(client=_FakeGenAI())
+    ai = AIEnricher(api_key=None)
+
+    # First run with limit=3 across ai_batch_size=2 (2 + 1 streamed batches)
+    s1 = await execute_re_enrich(
+        settings=settings,
+        company_id="streamco",
+        limit=3,
+        only_missing_decision=True,
+        force=False,
+        decision_enricher=decision,
+        ai_enricher=ai,
+    )
+    assert s1.processed == 3
+    assert s1.enriched == 3
+    assert s1.errors == 0
+
+    # Second run with no limit processes remaining 2 jobs
+    s2 = await execute_re_enrich(
+        settings=settings,
+        company_id="streamco",
+        limit=None,
+        only_missing_decision=True,
+        force=False,
+        decision_enricher=decision,
+        ai_enricher=ai,
+    )
+    assert s2.processed == 2
+    assert s2.enriched == 2
+    assert s2.errors == 0
+
 

@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlparse
 
 import typer
 import uvicorn
 
-from applygator.core.config import AppSettings, load_companies_config
-from applygator.core.http import HttpClient
+from applygator.core.config import AppSettings, load_companies_config, unwrap_secret
 from applygator.core.schemas import (
     EnrichedFields,
     EnrichmentStatus,
     JobDetail,
-    JobFilterParams,
 )
 from applygator.core.storage import (
     StorageRepository,
@@ -28,170 +25,24 @@ from applygator.core.storage import (
 )
 from applygator.devtools.dry_run import execute_dry_run, format_dry_run_report
 from applygator.devtools.inspector import (
-    derive_company_id,
+    _inspect_workday_url as _inspect_workday_url,
+)
+from applygator.devtools.inspector import (
     format_inspect_report,
     inspect_careers_url,
-    save_snapshot,
+)
+from applygator.devtools.inspector import (
+    format_workday_inspect_report as format_workday_inspect_report,
+)
+from applygator.devtools.inspector import (
+    parse_workday_url as parse_workday_url,
+)
+from applygator.devtools.inspector import (
+    probe_workday_board as probe_workday_board,
 )
 from applygator.enricher import AIEnricher, DecisionEnricher, EnrichmentPipeline
 
-_WORKDAY_LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z]{2})?$")
-_WORKDAY_RESERVED_SEGMENTS = frozenset(
-    {"wday", "cxs", "job", "details", "login", "assets", "static"}
-)
-_WORKDAY_PROBE_PAYLOAD: dict[str, Any] = {
-    "appliedFacets": {},
-    "limit": 1,
-    "offset": 0,
-    "searchText": "",
-}
-_WORKDAY_PROBE_HEADERS: dict[str, str] = {
-    "Content-Type": "application/json",
-    "Accept": "application/json",
-}
-
-
-def parse_workday_url(careers_url: str) -> dict[str, str] | None:
-    """Parse ``*.myworkdayjobs.com`` URLs into ``host``, ``tenant``, and ``site``.
-
-    Handles optional locale segments (e.g. ``/en-US/``), trailing slashes, and
-    direct ``/wday/cxs/{tenant}/{site}/...`` endpoints.
-    """
-    parsed = urlparse(careers_url.strip())
-    host = (parsed.hostname or "").lower().strip()
-    if not host.endswith(".myworkdayjobs.com"):
-        return None
-
-    labels = [label for label in host.split(".") if label]
-    if len(labels) < 3 or not labels[0]:
-        return None
-
-    segments = [seg for seg in parsed.path.split("/") if seg]
-    if not segments:
-        return None
-
-    # Direct CXS API URL: /wday/cxs/{tenant}/{site}/...
-    if (
-        len(segments) >= 4
-        and segments[0].lower() == "wday"
-        and segments[1].lower() == "cxs"
-    ):
-        return {"host": host, "tenant": segments[2], "site": segments[3]}
-
-    tenant = labels[0]
-    if len(segments) >= 2 and _WORKDAY_LOCALE_RE.match(segments[0]):
-        segments = segments[1:]
-
-    site: str | None = None
-    for seg in segments:
-        if seg.lower() not in _WORKDAY_RESERVED_SEGMENTS and not _WORKDAY_LOCALE_RE.match(seg):
-            site = seg
-            break
-
-    if not site:
-        return None
-
-    return {"host": host, "tenant": tenant, "site": site}
-
-
-async def probe_workday_board(
-    host: str,
-    tenant: str,
-    site: str,
-    *,
-    http_client: HttpClient | None = None,
-) -> dict[str, Any]:
-    """Probe the Workday CXS jobs endpoint with ``limit=1``."""
-    api_url = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
-
-    async def _run(client: HttpClient) -> dict[str, Any]:
-        payload = await client.post_json(
-            api_url,
-            json_body=dict(_WORKDAY_PROBE_PAYLOAD),
-            headers=dict(_WORKDAY_PROBE_HEADERS),
-        )
-        if not isinstance(payload, dict):
-            raise ValueError(f"Unexpected Workday probe response type: {type(payload).__name__}")
-        return payload
-
-    if http_client is not None:
-        return await _run(http_client)
-    async with HttpClient() as managed_client:
-        return await _run(managed_client)
-
-
-def format_workday_inspect_report(
-    *,
-    careers_url: str,
-    company_id: str,
-    host: str,
-    tenant: str,
-    site: str,
-    total_jobs: int | None,
-    snapshot_path: Path | None = None,
-) -> str:
-    """Format CLI output for a detected Workday board with a ready-to-paste YAML snippet."""
-    api_url = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
-    display_name = " ".join(part.capitalize() for part in company_id.split("_") if part) or tenant
-    total_str = str(total_jobs) if total_jobs is not None else "unknown"
-
-    lines = [
-        f"Company ID: {company_id}",
-        "Detected ATS: workday",
-        f"Probed API: {api_url}",
-        f"Total jobs reported: {total_str}",
-    ]
-    if snapshot_path is not None:
-        lines.append(f"Saved snapshot: {snapshot_path} (json)")
-    lines.extend(
-        [
-            "",
-            "Suggested config/companies.yaml snippet:",
-            f"  - id: {company_id}",
-            f"    name: {display_name}",
-            f"    careers_url: {careers_url}",
-            "    fetcher_type: workday",
-            "    config:",
-            f"      host: {host}",
-            f"      tenant: {tenant}",
-            f"      site: {site}",
-            "      fetch_details: true",
-            "      max_jobs: 200",
-            "    enabled: true",
-            "    poll_interval_hours: 6",
-        ]
-    )
-    return "\n".join(lines)
-
-
-async def _inspect_workday_url(
-    careers_url: str,
-    workday_parts: dict[str, str],
-    *,
-    company_id: str | None = None,
-    fixtures_root: Path = Path("backend/tests/fixtures"),
-    http_client: HttpClient | None = None,
-) -> str:
-    slug = company_id or derive_company_id(careers_url)
-    host = workday_parts["host"]
-    tenant = workday_parts["tenant"]
-    site = workday_parts["site"]
-    payload = await probe_workday_board(host, tenant, site, http_client=http_client)
-    snapshot_path = save_snapshot(slug, payload, ext="json", fixtures_root=fixtures_root)
-    total_jobs: int | None = None
-    if isinstance(payload.get("total"), int):
-        total_jobs = int(payload["total"])
-    elif isinstance(payload.get("jobPostings"), list):
-        total_jobs = len(payload["jobPostings"])
-    return format_workday_inspect_report(
-        careers_url=careers_url,
-        company_id=slug,
-        host=host,
-        tenant=tenant,
-        site=site,
-        total_jobs=total_jobs,
-        snapshot_path=snapshot_path,
-    )
+logger = logging.getLogger(__name__)
 
 app = typer.Typer(name="applygator", help="ApplyGator job aggregator CLI.")
 dev_app = typer.Typer(name="dev", help="Developer inspection and offline schema tools.")
@@ -200,7 +51,7 @@ app.add_typer(dev_app, name="dev")
 
 @app.command()
 def serve(
-    host: Annotated[str, typer.Option(help="Bind host.")] = "0.0.0.0",
+    host: Annotated[str, typer.Option(help="Bind host.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Bind port.")] = 8000,
 ) -> None:
     """Start the FastAPI server with a single Uvicorn worker."""
@@ -227,8 +78,12 @@ def dev_inspect(
             )
             typer.echo(report)
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "Workday probe failed for %s; falling back to HTML inspection: %s",
+                careers_url,
+                exc,
+            )
 
     result = asyncio.run(inspect_careers_url(careers_url, company_id=company_id))
     typer.echo(format_inspect_report(result))
@@ -266,17 +121,41 @@ class ReEnrichSummary:
 
 
 class _ScopedReEnrichRepository:
-    """Adapter serving a pre-selected queue of JobDetail records to EnrichmentPipeline."""
+    """Adapter streaming keyset-paginated JobDetail batches to EnrichmentPipeline."""
 
-    def __init__(self, repo: StorageRepository, targets: list[JobDetail]) -> None:
+    def __init__(
+        self,
+        repo: StorageRepository,
+        *,
+        company_id: str | None = None,
+        limit: int | None = None,
+        only_missing_decision: bool = True,
+        force: bool = False,
+    ) -> None:
         self._repo = repo
-        self._queue: list[JobDetail] = list(targets)
+        self._company_id = company_id
+        self._remaining = limit
+        self._only_missing_decision = only_missing_decision
+        self._force = force
+        self._after_id = 0
         self.enriched_ids: set[int] = set()
         self.error_ids: set[int] = set()
 
     async def get_retryable_enrichment_jobs(self, limit: int = 50) -> list[JobDetail]:
-        batch = self._queue[:limit]
-        del self._queue[:limit]
+        if self._remaining is not None and self._remaining <= 0:
+            return []
+        batch_limit = limit if self._remaining is None else min(limit, self._remaining)
+        batch = await self._repo.list_jobs_for_reenrich(
+            company_id=self._company_id,
+            only_missing_decision=self._only_missing_decision,
+            force=self._force,
+            after_id=self._after_id,
+            limit=batch_limit,
+        )
+        if batch:
+            self._after_id = batch[-1].id
+            if self._remaining is not None:
+                self._remaining -= len(batch)
         return batch
 
     async def apply_enrichment(
@@ -294,6 +173,21 @@ class _ScopedReEnrichRepository:
         **kwargs: Any,
     ) -> None:
         await self._repo.apply_decision_enrichment(job_id, **kwargs)
+
+    async def apply_full_enrichment(
+        self,
+        job_id: int,
+        fields: EnrichedFields,
+        *,
+        enrichment_status: EnrichmentStatus = EnrichmentStatus.DONE,
+    ) -> None:
+        await self._repo.apply_full_enrichment(
+            job_id, fields, enrichment_status=enrichment_status
+        )
+        if enrichment_status == EnrichmentStatus.FAILED:
+            self.error_ids.add(job_id)
+        else:
+            self.enriched_ids.add(job_id)
 
 
 async def execute_re_enrich(
@@ -313,61 +207,25 @@ async def execute_re_enrich(
         await init_db(engine)
         repo = StorageRepository(sessionmaker)
 
-        target_ids: list[int] = []
-        offset = 0
-        page_size = 200
-        while True:
-            page = await repo.list_jobs(
-                JobFilterParams(company_id=company_id, limit=page_size, offset=offset),
-                is_active=None,
-            )
-            if not page.items:
-                break
-            for item in page.items:
-                if force:
-                    include = True
-                elif only_missing_decision:
-                    include = item.decision_model_version is None
-                else:
-                    include = (
-                        item.enrichment_status != EnrichmentStatus.DONE
-                        or item.decision_model_version is None
-                    )
-                if include:
-                    target_ids.append(item.id)
-                    if limit is not None and len(target_ids) >= limit:
-                        break
-            if (limit is not None and len(target_ids) >= limit) or len(page.items) < page_size:
-                break
-            offset += page_size
-
-        targets: list[JobDetail] = []
-        for jid in target_ids:
-            detail = await repo.get_job(jid)
-            if detail is not None:
-                targets.append(detail)
-
-        if not targets:
-            return ReEnrichSummary(
-                processed=0,
-                enriched=0,
-                escalated_to_generative=0,
-                errors=0,
-            )
-
         effective_ai = ai_enricher or AIEnricher(
-            api_key=app_settings.ai_api_key,
+            api_key=unwrap_secret(app_settings.ai_api_key),
             model=app_settings.ai_model,
             base_url=app_settings.ai_base_url,
             rpm=app_settings.ai_rpm,
         )
         effective_decision = decision_enricher or DecisionEnricher(
-            api_key=app_settings.gemini_api_key,
+            api_key=unwrap_secret(app_settings.gemini_api_key),
             model=app_settings.decision_model,
             internship_threshold=app_settings.internship_probability_threshold,
             rpm=app_settings.decision_rpm,
         )
-        scoped_repo = _ScopedReEnrichRepository(repo, targets)
+        scoped_repo = _ScopedReEnrichRepository(
+            repo,
+            company_id=company_id,
+            limit=limit,
+            only_missing_decision=only_missing_decision,
+            force=force,
+        )
         pipeline = EnrichmentPipeline(
             repository=scoped_repo,  # type: ignore[arg-type]
             ai_enricher=effective_ai,

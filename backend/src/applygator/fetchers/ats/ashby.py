@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -263,6 +264,18 @@ def _parse_job(item: dict[str, Any]) -> RawJob | None:
     )
 
 
+def _parse_jobs_batch(raw_items: list[Any]) -> list[RawJob]:
+    """Parse a batch of Ashby job payloads into RawJob objects."""
+    jobs: list[RawJob] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        parsed = _parse_job(item)
+        if parsed is not None:
+            jobs.append(parsed)
+    return jobs
+
+
 @register_fetcher("ashby")
 class AshbyFetcher(BaseFetcher):
     """Stateless fetcher for Ashby public Job Board Posting API."""
@@ -295,13 +308,7 @@ class AshbyFetcher(BaseFetcher):
             if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
                 raise ValueError("Unexpected Ashby API response shape: missing 'jobs' list")
 
-            jobs: list[RawJob] = []
-            for item in payload["jobs"]:
-                if not isinstance(item, dict):
-                    continue
-                parsed = _parse_job(item)
-                if parsed is not None:
-                    jobs.append(parsed)
+            jobs = await asyncio.to_thread(_parse_jobs_batch, payload["jobs"])
 
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             return FetchOutcome(

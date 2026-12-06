@@ -6,13 +6,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from applygator import __version__
-from applygator.api.routes import companies, health, jobs, refresh
+from applygator.api.routes import auth, companies, health, jobs, refresh
 from applygator.core.browser import PlaywrightBrowserBackend
-from applygator.core.config import AppSettings, load_companies_config
+from applygator.core.config import AppSettings, load_companies_config, unwrap_secret
 from applygator.core.storage import (
     StorageRepository,
     create_engine_and_sessionmaker,
@@ -20,6 +23,80 @@ from applygator.core.storage import (
 )
 from applygator.enricher import AIEnricher, DecisionEnricher, EnrichmentPipeline
 from applygator.runner import EventBus, SyncOrchestrator, create_scheduler
+
+_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+    ),
+)
+
+_AUTH_EXEMPT_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/v1/health",
+        "/api/v1/auth/status",
+        "/api/v1/auth/session",
+    }
+)
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI middleware that attaches standard security headers to all HTTP responses."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for key, value in _SECURITY_HEADERS:
+                    headers.setdefault(key, value)
+            await send(message)
+
+        await self.app(scope, receive, _send_with_headers)
+
+
+class ApiTokenAuthMiddleware:
+    """Pure ASGI middleware enforcing optional APPLYGATOR_API_TOKEN on /api/v1/*."""
+
+    def __init__(self, app: ASGIApp, *, settings: AppSettings) -> None:
+        self.app = app
+        self._settings = settings
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        app_obj = scope.get("app")
+        state = getattr(app_obj, "state", None)
+        current_settings: AppSettings = getattr(state, "settings", self._settings)
+        configured_token = unwrap_secret(current_settings.api_token)
+        if not configured_token:
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if (path == "/api/v1" or path.startswith("/api/v1/")) and path not in _AUTH_EXEMPT_PATHS:
+            request = Request(scope)
+            if not auth.is_request_authenticated(request, configured_token):
+                response = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required"},
+                )
+                await response(scope, receive, send)
+                return
+
+        await self.app(scope, receive, send)
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
@@ -37,13 +114,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         await repo.upsert_companies(configured)
 
         ai_enricher = AIEnricher(
-            api_key=app_settings.ai_api_key,
+            api_key=unwrap_secret(app_settings.ai_api_key),
             model=app_settings.ai_model,
             base_url=app_settings.ai_base_url,
             rpm=app_settings.ai_rpm,
         )
         decision_enricher = DecisionEnricher(
-            api_key=app_settings.gemini_api_key,
+            api_key=unwrap_secret(app_settings.gemini_api_key),
             model=app_settings.decision_model,
             internship_threshold=app_settings.internship_probability_threshold,
             rpm=app_settings.decision_rpm,
@@ -99,8 +176,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    # Register auth middleware inside security headers middleware so even 401s get security headers.
+    app.add_middleware(ApiTokenAuthMiddleware, settings=app_settings)
+    app.add_middleware(SecurityHeadersMiddleware)
+
     api_v1 = APIRouter(prefix="/api/v1")
     api_v1.include_router(health.router)
+    api_v1.include_router(auth.router)
     api_v1.include_router(companies.router)
     api_v1.include_router(jobs.router)
     api_v1.include_router(refresh.router)
