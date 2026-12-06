@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -24,6 +25,8 @@ from applygator.fetchers.ats._utils import (
 )
 from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
+
+logger = logging.getLogger(__name__)
 
 _MAX_PAGE_LIMIT = 20
 _DEFAULT_MAX_JOBS = 200
@@ -224,6 +227,37 @@ def _parse_posting(
     )
 
 
+def _parse_postings_batch(
+    postings: list[dict[str, Any]],
+    *,
+    host: str,
+    site: str,
+    detail_map: dict[str, dict[str, Any]],
+    now: datetime,
+) -> list[RawJob]:
+    """Parse and deduplicate a batch of Workday postings into RawJob objects."""
+    jobs: list[RawJob] = []
+    seen_keys: set[str] = set()
+    for item in postings:
+        raw_path = clean_text(item.get("externalPath"))
+        normalized_path = _normalize_external_path(raw_path) if raw_path else ""
+        job = _parse_posting(
+            item,
+            host=host,
+            site=site,
+            detail_info=detail_map.get(normalized_path),
+            now=now,
+        )
+        if job is None:
+            continue
+        key = job.external_job_id or job.canonical_url
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        jobs.append(job)
+    return jobs
+
+
 @register_fetcher("workday")
 class WorkdayFetcher(BaseFetcher):
     """Stateless fetcher for Workday CXS public job board JSON API."""
@@ -303,13 +337,25 @@ class WorkdayFetcher(BaseFetcher):
         semaphore = asyncio.Semaphore(_DETAIL_CONCURRENCY)
         details: dict[str, dict[str, Any]] = {}
         headers = {"Accept": "application/json"}
+        failed_count = 0
 
         async def _fetch_one(normalized_path: str) -> None:
+            nonlocal failed_count
             detail_url = f"https://{host}/wday/cxs/{tenant}/{site}{normalized_path}"
             async with semaphore:
                 try:
                     response = await client.get_json(detail_url, headers=headers)
-                except Exception:
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    failed_count += 1
+                    logger.debug(
+                        "Workday detail fetch failed for %s/%s (%s): %s",
+                        tenant,
+                        site,
+                        normalized_path,
+                        exc,
+                    )
                     return
             if not isinstance(response, dict):
                 return
@@ -329,6 +375,18 @@ class WorkdayFetcher(BaseFetcher):
                 unique_paths.append(normalized)
 
         await asyncio.gather(*(_fetch_one(path) for path in unique_paths))
+        if failed_count > 0:
+            logger.warning(
+                "Workday detail fetch failed for %d/%d postings on %s/%s",
+                failed_count,
+                len(unique_paths),
+                tenant,
+                site,
+            )
+        if len(unique_paths) >= 5 and failed_count == len(unique_paths):
+            raise RuntimeError(
+                f"All {len(unique_paths)} Workday detail fetches failed for {tenant}/{site}"
+            )
         return details
 
     async def fetch(self, company: CompanyConfig) -> FetchOutcome:
@@ -412,25 +470,14 @@ class WorkdayFetcher(BaseFetcher):
             )
 
         now = datetime.now(UTC)
-        jobs: list[RawJob] = []
-        seen_keys: set[str] = set()
-        for item in postings:
-            raw_path = clean_text(item.get("externalPath"))
-            normalized_path = _normalize_external_path(raw_path) if raw_path else ""
-            job = _parse_posting(
-                item,
-                host=host,
-                site=site,
-                detail_info=detail_map.get(normalized_path),
-                now=now,
-            )
-            if job is None:
-                continue
-            key = job.external_job_id or job.canonical_url
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            jobs.append(job)
+        jobs = await asyncio.to_thread(
+            _parse_postings_batch,
+            postings,
+            host=host,
+            site=site,
+            detail_map=detail_map,
+            now=now,
+        )
 
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         return FetchOutcome(

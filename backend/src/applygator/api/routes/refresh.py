@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -30,7 +31,9 @@ async def trigger_refresh(
     company_id: Annotated[str | None, Query()] = None,
 ) -> RefreshTriggerResponse:
     """Trigger an asynchronous fetch + enrich cycle; returns 409 if already running."""
-    companies = load_companies_config(Path(settings.companies_config_path))
+    companies = await asyncio.to_thread(
+        load_companies_config, Path(settings.companies_config_path)
+    )
     target_ids: list[str] | None = None
     if company_id is not None:
         if not any(company.id == company_id for company in companies):
@@ -66,4 +69,12 @@ async def stream_refresh_events(
         async for event in bus.subscribe():
             yield f"data: {json.dumps(event)}\n\n"
 
-    return StreamingResponse(_event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

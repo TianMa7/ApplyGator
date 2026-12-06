@@ -41,6 +41,9 @@ jobs:
       - name: Run offline unit and integration tests
         run: uv run pytest backend/tests/
 
+      - name: Audit Python dependencies for known vulnerabilities
+        run: uv run --with pip-audit pip-audit
+
   frontend:
     name: Frontend (OpenAPI sync, typecheck, build)
     runs-on: ubuntu-latest
@@ -68,6 +71,11 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      # Fail only on high/critical advisories to avoid blocking builds on low/moderate dev-only advisories.
+      - name: Audit frontend dependencies for high/critical vulnerabilities
+        working-directory: frontend
+        run: npm audit --audit-level=high
 
       - name: Verify generated OpenAPI client is up to date
         run: |

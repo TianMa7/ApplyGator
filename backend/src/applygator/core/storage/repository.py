@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, exists, func, literal, or_, select
+from sqlalchemy import ColumnElement, exists, func, literal, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 
@@ -28,6 +28,11 @@ from applygator.core.schemas import (
     WorkType,
 )
 from applygator.core.storage.models import Company, FetchRun, Job
+
+
+def _escape_like(value: str) -> str:
+    """Escape SQL LIKE wildcards (\\, %, _) so user input matches literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _compute_description_hash(raw_description: str) -> str:
@@ -109,6 +114,12 @@ class StorageRepository:
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sessionmaker = sessionmaker
 
+    async def ping(self) -> bool:
+        """Verify database connectivity with a lightweight SELECT 1."""
+        async with self._sessionmaker() as session:
+            result = await session.execute(text("SELECT 1"))
+            return result.scalar() == 1
+
     async def upsert_companies(self, configs: list[CompanyConfig]) -> int:
         """Upsert configured companies into SQLite and return count processed."""
         async with self._sessionmaker() as session:
@@ -126,6 +137,7 @@ class StorageRepository:
                                 config_json=config_json,
                                 enabled=cfg.enabled,
                                 poll_interval_hours=cfg.poll_interval_hours,
+                                size_tier=cfg.size_tier,
                             )
                         )
                     else:
@@ -135,6 +147,7 @@ class StorageRepository:
                         existing.config_json = config_json
                         existing.enabled = cfg.enabled
                         existing.poll_interval_hours = cfg.poll_interval_hours
+                        existing.size_tier = cfg.size_tier
         return len(configs)
 
     async def list_companies(self, enabled_only: bool = False) -> list[CompanyRead]:
@@ -178,7 +191,9 @@ class StorageRepository:
                 existing_jobs = (
                     (
                         await session.execute(
-                            select(Job).where(Job.company_id == company_id)
+                            select(Job)
+                            .options(defer(Job.raw_description))
+                            .where(Job.company_id == company_id)
                         )
                     )
                     .scalars()
@@ -200,7 +215,7 @@ class StorageRepository:
                 }
                 prior_active_count = len(prior_active_ids)
 
-                seen_ids: set[int] = set()
+                seen_existing_ids: set[int] = set()
                 new_jobs_count = 0
 
                 for raw in outcome.jobs:
@@ -240,19 +255,35 @@ class StorageRepository:
                             enrichment_status=EnrichmentStatus.PENDING.value,
                         )
                         session.add(job)
-                        await session.flush()
-                        seen_ids.add(job.id)
                         if job.external_job_id is not None:
                             by_external_id[job.external_job_id] = job
                         by_canonical_url[job.canonical_url] = job
                         new_jobs_count += 1
                     else:
-                        seen_ids.add(matched.id)
+                        if matched.id is not None:
+                            seen_existing_ids.add(matched.id)
                         matched.last_seen_at = finished_at
                         matched.title = raw.title
-                        matched.canonical_url = raw.canonical_url
-                        if raw.external_job_id is not None:
-                            matched.external_job_id = raw.external_job_id
+                        if raw.canonical_url != matched.canonical_url:
+                            url_owner = by_canonical_url.get(raw.canonical_url)
+                            if url_owner is None or url_owner is matched:
+                                if by_canonical_url.get(matched.canonical_url) is matched:
+                                    del by_canonical_url[matched.canonical_url]
+                                matched.canonical_url = raw.canonical_url
+                                by_canonical_url[raw.canonical_url] = matched
+                        if (
+                            raw.external_job_id is not None
+                            and raw.external_job_id != matched.external_job_id
+                        ):
+                            ext_owner = by_external_id.get(raw.external_job_id)
+                            if ext_owner is None or ext_owner is matched:
+                                if (
+                                    matched.external_job_id is not None
+                                    and by_external_id.get(matched.external_job_id) is matched
+                                ):
+                                    del by_external_id[matched.external_job_id]
+                                matched.external_job_id = raw.external_job_id
+                                by_external_id[raw.external_job_id] = matched
                         if resolved_location is not None:
                             matched.location = resolved_location
                         if raw.posted_date is not None:
@@ -285,7 +316,7 @@ class StorageRepository:
                             matched.enrichment_status = EnrichmentStatus.PENDING.value
 
                 # Anomaly check before touching expiration state
-                matched_prior_active = len(prior_active_ids & seen_ids)
+                matched_prior_active = len(prior_active_ids & seen_existing_ids)
                 is_anomaly = (
                     prior_active_count > anomaly_min_active_jobs
                     and (prior_active_count - matched_prior_active) / prior_active_count
@@ -294,7 +325,7 @@ class StorageRepository:
 
                 if not is_anomaly:
                     for job in existing_jobs:
-                        if job.id not in seen_ids and job.id in prior_active_ids:
+                        if job.id not in seen_existing_ids and job.id in prior_active_ids:
                             job.missed_sync_count += 1
                             job.missed_runs = job.missed_sync_count
                             if job.missed_sync_count >= expiration_missed_runs:
@@ -346,6 +377,42 @@ class StorageRepository:
         company_state_explicit = (
             filters is not None and "company_state" in filters.model_fields_set
         )
+        is_active_explicit_on_filter = (
+            filters is not None and "is_active" in filters.model_fields_set
+        )
+        effective_is_active = (
+            is_active
+            if is_active is not True or not is_active_explicit_on_filter
+            else effective_filters.is_active
+        )
+        effective_is_internship = (
+            is_internship if is_internship is not None else effective_filters.is_internship
+        )
+        effective_min_prob = (
+            min_internship_probability
+            if min_internship_probability is not None
+            else effective_filters.min_internship_probability
+        )
+        effective_terms = terms if terms is not None else effective_filters.terms
+        effective_durations = (
+            duration_months
+            if duration_months is not None
+            else effective_filters.duration_months
+        )
+        effective_disciplines = (
+            disciplines if disciplines is not None else effective_filters.disciplines
+        )
+        effective_workplace = (
+            workplace_types
+            if workplace_types is not None
+            else effective_filters.workplace_types
+        )
+        effective_pay_min = (
+            pay_min if pay_min is not None else effective_filters.pay_min
+        )
+        effective_pay_period = (
+            pay_period if pay_period is not None else effective_filters.pay_period
+        )
 
         async with self._sessionmaker() as session:
             conditions: list[ColumnElement[bool]] = []
@@ -353,41 +420,54 @@ class StorageRepository:
                 conditions.append(Job.company_id == effective_filters.company_id)
             if company_ids is not None:
                 conditions.append(Job.company_id.in_(company_ids))
+            elif effective_filters.size_tiers:
+                requested_tiers = [
+                    tier.strip()
+                    for tier in effective_filters.size_tiers
+                    if tier and tier.strip()
+                ]
+                if requested_tiers:
+                    conditions.append(
+                        Job.company_id.in_(
+                            select(Company.id).where(Company.size_tier.in_(requested_tiers))
+                        )
+                    )
             if effective_filters.location is not None:
-                conditions.append(Job.location.ilike(f"%{effective_filters.location}%"))
+                loc_pattern = f"%{_escape_like(effective_filters.location)}%"
+                conditions.append(Job.location.ilike(loc_pattern, escape="\\"))
 
             if company_state_explicit:
                 if effective_filters.company_state is not None:
                     conditions.append(
                         Job.company_state == effective_filters.company_state.value
                     )
-                if is_active is False:
+                if effective_is_active is False:
                     conditions.append(Job.is_active.is_(False))
-            elif is_active is not None:
-                conditions.append(Job.is_active.is_(is_active))
+            elif effective_is_active is not None:
+                conditions.append(Job.is_active.is_(effective_is_active))
 
             if effective_filters.status is not None:
                 conditions.append(Job.status == effective_filters.status.value)
             if effective_filters.is_saved is not None:
                 conditions.append(Job.is_saved.is_(effective_filters.is_saved))
             if effective_filters.search:
-                pattern = f"%{effective_filters.search}%"
+                pattern = f"%{_escape_like(effective_filters.search)}%"
                 conditions.append(
                     or_(
-                        Job.title.ilike(pattern),
-                        Job.location.ilike(pattern),
-                        Job.department.ilike(pattern),
+                        Job.title.ilike(pattern, escape="\\"),
+                        Job.location.ilike(pattern, escape="\\"),
+                        Job.department.ilike(pattern, escape="\\"),
                     )
                 )
 
-            if is_internship is not None:
-                conditions.append(Job.is_internship.is_(is_internship))
-            if min_internship_probability is not None:
+            if effective_is_internship is not None:
+                conditions.append(Job.is_internship.is_(effective_is_internship))
+            if effective_min_prob is not None:
                 conditions.append(
-                    Job.internship_probability >= min_internship_probability
+                    Job.internship_probability >= effective_min_prob
                 )
-            if terms:
-                lowered_terms = [term.lower() for term in terms]
+            if effective_terms:
+                lowered_terms = [term.lower() for term in effective_terms]
                 json_terms = func.json_each(Job.internship_terms_json).table_valued("value")
                 conditions.append(
                     exists(
@@ -396,7 +476,7 @@ class StorageRepository:
                         .where(func.lower(json_terms.c.value).in_(lowered_terms))
                     )
                 )
-            if duration_months:
+            if effective_durations:
                 json_durations = func.json_each(Job.duration_months_json).table_valued(
                     "value"
                 )
@@ -404,11 +484,11 @@ class StorageRepository:
                     exists(
                         select(literal(1))
                         .select_from(json_durations)
-                        .where(json_durations.c.value.in_(duration_months))
+                        .where(json_durations.c.value.in_(effective_durations))
                     )
                 )
-            if disciplines:
-                lowered_disciplines = [disc.lower() for disc in disciplines]
+            if effective_disciplines:
+                lowered_disciplines = [disc.lower() for disc in effective_disciplines]
                 json_disciplines = func.json_each(Job.disciplines_json).table_valued(
                     "value"
                 )
@@ -421,8 +501,8 @@ class StorageRepository:
                         )
                     )
                 )
-            if workplace_types:
-                lowered_workplace = [wt.lower() for wt in workplace_types]
+            if effective_workplace:
+                lowered_workplace = [wt.lower() for wt in effective_workplace]
                 conditions.append(func.lower(Job.workplace_type).in_(lowered_workplace))
             effective_countries = (
                 countries if countries is not None else effective_filters.countries
@@ -448,10 +528,12 @@ class StorageRepository:
                         Job.us_citizen_required.is_(None),
                     )
                 )
-            if pay_min is not None:
-                conditions.append(or_(Job.pay_min >= pay_min, Job.pay_max >= pay_min))
-            if pay_period is not None:
-                conditions.append(func.lower(Job.pay_period) == pay_period.lower())
+            if effective_pay_min is not None:
+                conditions.append(
+                    or_(Job.pay_min >= effective_pay_min, Job.pay_max >= effective_pay_min)
+                )
+            if effective_pay_period is not None:
+                conditions.append(func.lower(Job.pay_period) == effective_pay_period.lower())
 
             count_stmt = select(func.count(Job.id)).where(*conditions)
             total = int((await session.execute(count_stmt)).scalar_one())
@@ -600,6 +682,85 @@ class StorageRepository:
                     job.pay_raw = pay_raw
                 job.enrichment_status = enrichment_status.value
 
+    async def apply_full_enrichment(
+        self,
+        job_id: int,
+        fields: EnrichedFields,
+        *,
+        enrichment_status: EnrichmentStatus = EnrichmentStatus.DONE,
+    ) -> None:
+        """Atomically persist Stage 1/2A/2B enrichment fields and status in one transaction."""
+        async with self._sessionmaker() as session:
+            async with session.begin():
+                job = await session.get(Job, job_id)
+                if job is None:
+                    return
+                if fields.location is not None and not job.location:
+                    job.location = fields.location
+                if (
+                    fields.workplace_type is not None
+                    and fields.workplace_type != WorkType.UNKNOWN
+                    and job.workplace_type is None
+                ):
+                    job.workplace_type = fields.workplace_type.value
+                if fields.is_internship is not None:
+                    job.is_internship = fields.is_internship
+                if fields.internship_probability is not None:
+                    job.internship_probability = fields.internship_probability
+                if fields.decision_model_version is not None:
+                    job.internship_terms_json = json.dumps(fields.internship_terms)
+                    job.duration_months_json = json.dumps(fields.duration_months)
+                    job.disciplines_json = json.dumps(fields.disciplines)
+                    job.decision_model_version = fields.decision_model_version
+                if fields.country is not None:
+                    job.country = fields.country
+                if fields.us_citizen_required is not None:
+                    job.us_citizen_required = fields.us_citizen_required
+                if fields.pay_min is not None and job.pay_min is None:
+                    job.pay_min = fields.pay_min
+                if fields.pay_max is not None and job.pay_max is None:
+                    job.pay_max = fields.pay_max
+                if fields.pay_currency is not None and job.pay_currency is None:
+                    job.pay_currency = fields.pay_currency
+                if fields.pay_period is not None and job.pay_period is None:
+                    job.pay_period = fields.pay_period
+                if fields.pay_raw is not None and job.pay_raw is None:
+                    job.pay_raw = fields.pay_raw
+                job.enrichment_status = enrichment_status.value
+
+    async def list_jobs_for_reenrich(
+        self,
+        *,
+        company_id: str | None = None,
+        only_missing_decision: bool = True,
+        force: bool = False,
+        after_id: int = 0,
+        limit: int = 50,
+    ) -> list[JobDetail]:
+        """Return a keyset-paginated batch of full JobDetail rows for re-enrichment."""
+        async with self._sessionmaker() as session:
+            conditions: list[ColumnElement[bool]] = [Job.id > after_id]
+            if company_id is not None:
+                conditions.append(Job.company_id == company_id)
+            if not force:
+                if only_missing_decision:
+                    conditions.append(Job.decision_model_version.is_(None))
+                else:
+                    conditions.append(
+                        or_(
+                            Job.enrichment_status != EnrichmentStatus.DONE.value,
+                            Job.decision_model_version.is_(None),
+                        )
+                    )
+            stmt = (
+                select(Job)
+                .where(*conditions)
+                .order_by(Job.id.asc())
+                .limit(limit)
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+            return [_job_to_detail(row) for row in rows]
+
     async def list_fetch_runs(
         self, company_id: str | None = None, limit: int = 50
     ) -> list[FetchRunRead]:
@@ -609,6 +770,22 @@ class StorageRepository:
             if company_id is not None:
                 stmt = stmt.where(FetchRun.company_id == company_id)
             stmt = stmt.limit(limit)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [FetchRunRead.model_validate(row) for row in rows]
+
+    async def list_latest_fetch_runs_per_company(self) -> list[FetchRunRead]:
+        """Return the single most recent FetchRun per company_id."""
+        async with self._sessionmaker() as session:
+            latest_ids_subq = (
+                select(func.max(FetchRun.id).label("max_id"))
+                .group_by(FetchRun.company_id)
+                .subquery()
+            )
+            stmt = (
+                select(FetchRun)
+                .where(FetchRun.id.in_(select(latest_ids_subq.c.max_id)))
+                .order_by(FetchRun.started_at.desc(), FetchRun.id.desc())
+            )
             rows = (await session.execute(stmt)).scalars().all()
             return [FetchRunRead.model_validate(row) for row in rows]
 

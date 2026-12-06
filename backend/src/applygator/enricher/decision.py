@@ -478,7 +478,8 @@ class DecisionEnricher:
         """
         client = self._get_client()
 
-        document = build_decision_document(
+        document = await asyncio.to_thread(
+            build_decision_document,
             title=title,
             raw_description=raw_description,
             company=company,

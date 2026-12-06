@@ -762,3 +762,105 @@ async def test_list_jobs_v12_multi_facet_filters(repo_and_engine) -> None:
         j.external_job_id
         for j in (await repo.list_jobs(exclude_us_citizen_required=True)).items
     } == {"a1", "b1"}
+
+
+async def test_storage_wave0_hardening(repo_and_engine) -> None:
+    """Verify ping, LIKE wildcard escaping, unified JobFilterParams, size_tier, and URL safety."""
+    repo, _engine = repo_and_engine
+    assert await repo.ping() is True
+
+    await repo.upsert_companies(
+        [
+            CompanyConfig(
+                id="small_co",
+                name="Small Co",
+                careers_url="https://small.example.com",
+                fetcher_type="greenhouse",
+                size_tier="1-50",
+            )
+        ]
+    )
+    companies = {c.id: c for c in await repo.list_companies()}
+    assert companies["small_co"].size_tier == "1-50"
+
+    now = datetime.now(UTC)
+    await repo.sync_fetch_outcome(
+        "small_co",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="j1",
+                    canonical_url="https://small.example.com/jobs/1",
+                    title="100% Remote C_Plus Engineer",
+                    raw_description="desc 1",
+                    location="Toronto, ON",
+                ),
+                RawJob(
+                    external_job_id="j2",
+                    canonical_url="https://small.example.com/jobs/2",
+                    title="Regular Backend Engineer",
+                    raw_description="desc 2",
+                    location="Waterloo, ON",
+                ),
+            ]
+        ),
+        started_at=now,
+    )
+
+    # LIKE wildcard escaping: '%' and '_' match literally
+    pct_res = await repo.list_jobs(JobFilterParams(search="100%"))
+    assert [j.external_job_id for j in pct_res.items] == ["j1"]
+    underscore_res = await repo.list_jobs(JobFilterParams(search="C_Plus"))
+    assert [j.external_job_id for j in underscore_res.items] == ["j1"]
+
+    # size_tiers filter directly via JobFilterParams in SQLite
+    tier_res = await repo.list_jobs(JobFilterParams(size_tiers=["1-50"]))
+    assert {j.external_job_id for j in tier_res.items} == {"j1", "j2"}
+    assert (await repo.list_jobs(JobFilterParams(size_tiers=["1000+"]))).total == 0
+
+    # URL-swap collision safety: j1 trying to take j2's URL must not crash with IntegrityError
+    run = await repo.sync_fetch_outcome(
+        "small_co",
+        FetchOutcome(
+            jobs=[
+                RawJob(
+                    external_job_id="j1",
+                    canonical_url="https://small.example.com/jobs/2",
+                    title="100% Remote C_Plus Engineer",
+                    raw_description="desc 1",
+                ),
+                RawJob(
+                    external_job_id="j2",
+                    canonical_url="https://small.example.com/jobs/2",
+                    title="Regular Backend Engineer",
+                    raw_description="desc 2",
+                ),
+            ]
+        ),
+        started_at=now,
+    )
+    assert run.status == FetchRunStatus.SUCCESS
+
+    # Atomic apply_full_enrichment + unified JobFilterParams(is_internship=True)
+    j1 = next(j for j in tier_res.items if j.external_job_id == "j1")
+    await repo.apply_full_enrichment(
+        j1.id,
+        EnrichedFields(
+            is_internship=True,
+            internship_probability=0.92,
+            internship_terms=["Summer 2027"],
+            duration_months=[4],
+            disciplines=["software"],
+            country="CA",
+            us_citizen_required=False,
+            decision_model_version="gemini-decision-1",
+        ),
+        enrichment_status=EnrichmentStatus.DONE,
+    )
+    intern_res = await repo.list_jobs(JobFilterParams(is_internship=True, terms=["Summer 2027"]))
+    assert [j.external_job_id for j in intern_res.items] == ["j1"]
+
+    # Streaming list_jobs_for_reenrich only returns jobs missing decision_model_version
+    missing = await repo.list_jobs_for_reenrich(company_id="small_co", only_missing_decision=True)
+    assert [j.external_job_id for j in missing] == ["j2"]
+

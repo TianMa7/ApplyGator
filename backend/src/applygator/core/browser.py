@@ -3,14 +3,92 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import socket
 from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Any, Literal, Self
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
 WaitUntil = Literal["commit", "domcontentloaded", "load", "networkidle"]
+
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True only for globally routable public IP addresses."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+async def _is_public_url(url: str) -> bool:
+    """Validate that a URL uses http(s) and resolves exclusively to public IPs."""
+    if not url or not isinstance(url, str):
+        return False
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    raw_host = parsed.hostname
+    if not raw_host:
+        return False
+
+    hostname = raw_host.rstrip(".").lower()
+    if not hostname or hostname == "localhost" or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
+        return False
+
+    try:
+        ip = ipaddress.ip_address(hostname.split("%", 1)[0])
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        return _is_public_ip(ip)
+
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        addr_infos = await asyncio.to_thread(
+            socket.getaddrinfo,
+            hostname,
+            port,
+            type=socket.SOCK_STREAM,
+        )
+    except OSError:
+        return False
+
+    if not addr_infos:
+        return False
+
+    for info in addr_infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            return False
+        raw_ip = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            return False
+        if not _is_public_ip(resolved_ip):
+            return False
+
+    return True
+
+
+async def validate_public_http_url(url: str) -> None:
+    """Raise ValueError if `url` is not a public http(s) URL."""
+    if not await _is_public_url(url):
+        raise ValueError(f"Blocked non-public URL: {url}")
 
 
 class BrowserBackend(ABC):
@@ -134,6 +212,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         timeout_ms: int | None = None,
         wait_until: WaitUntil | None = None,
     ) -> str:
+        await validate_public_http_url(url)
         browser = await self._ensure_browser()
         effective_timeout = self._default_timeout_ms if timeout_ms is None else timeout_ms
         effective_wait_until = (
@@ -143,6 +222,21 @@ class PlaywrightBrowserBackend(BrowserBackend):
         context = await browser.new_context()
         page: Any = None
         try:
+            if hasattr(context, "route"):
+
+                async def _route_handler(route: Any) -> None:
+                    req_url = getattr(getattr(route, "request", None), "url", "")
+                    if not isinstance(req_url, str) or not await _is_public_url(req_url):
+                        logger.warning(
+                            "Aborting blocked browser request to non-public URL: %s",
+                            req_url,
+                        )
+                        await route.abort()
+                        return
+                    await route.continue_()
+
+                await context.route("**/*", _route_handler)
+
             page = await context.new_page()
             await page.goto(
                 url,

@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   listCompanies,
-  listFetchRuns,
   listJobs,
   updateJob,
   type CompanyRead,
+  type FetchRunRead,
   type JobDetail,
   type JobSummary,
   type JobUserStatus,
 } from "./api/generated";
+import { AuthGate } from "./components/AuthGate";
 import { CompaniesHealthView } from "./components/CompaniesHealthView";
 import { JobDetailDrawer } from "./components/JobDetailDrawer";
 import {
@@ -39,7 +40,7 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
   return debounced;
 }
 
-export function App() {
+function Dashboard() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("jobs");
   const [companies, setCompanies] = useState<CompanyRead[]>([]);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
@@ -52,6 +53,7 @@ export function App() {
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [healthAlertCount, setHealthAlertCount] = useState(0);
+  const fetchJobsSeqRef = useRef(0);
 
   const debouncedSearch = useDebouncedValue(filters.search.trim(), 250);
   const debouncedLocation = useDebouncedValue(filters.location.trim(), 250);
@@ -92,16 +94,16 @@ export function App() {
 
   const loadHealthAlertCount = useCallback(async () => {
     try {
-      const res = await listFetchRuns({ query: { limit: 25 } });
-      if (res.data) {
-        const latestByCompany = new Map<string, (typeof res.data)[number]>();
-        for (const run of res.data) {
-          if (!latestByCompany.has(run.company_id)) {
-            latestByCompany.set(run.company_id, run);
-          }
-        }
+      const res = await fetch("/api/v1/fetch-runs?latest_only=true", {
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        return;
+      }
+      const data = (await res.json()) as FetchRunRead[];
+      if (Array.isArray(data)) {
         let alerts = 0;
-        for (const run of latestByCompany.values()) {
+        for (const run of data) {
           if (run.status === "failed" || run.status === "anomaly_detected") {
             alerts += 1;
           }
@@ -119,6 +121,7 @@ export function App() {
   }, [loadCompanies, loadHealthAlertCount, refreshToken]);
 
   const fetchJobs = useCallback(async () => {
+    const seq = ++fetchJobsSeqRef.current;
     setJobsLoading(true);
     setJobsError(null);
     try {
@@ -161,6 +164,10 @@ export function App() {
         },
       });
 
+      if (seq !== fetchJobsSeqRef.current) {
+        return;
+      }
+
       if (res.data) {
         setJobs(res.data.items);
         setTotal(res.data.total);
@@ -172,9 +179,13 @@ export function App() {
         setJobsError("Failed to load jobs.");
       }
     } catch {
-      setJobsError("Network error while loading jobs.");
+      if (seq === fetchJobsSeqRef.current) {
+        setJobsError("Network error while loading jobs.");
+      }
     } finally {
-      setJobsLoading(false);
+      if (seq === fetchJobsSeqRef.current) {
+        setJobsLoading(false);
+      }
     }
   }, [
     filters.companyId,
@@ -522,6 +533,14 @@ export function App() {
         onToggleSaved={handleToggleSaved}
       />
     </main>
+  );
+}
+
+export function App() {
+  return (
+    <AuthGate>
+      <Dashboard />
+    </AuthGate>
   );
 }
 

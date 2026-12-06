@@ -1,5 +1,8 @@
 # Copy to config/settings.yaml and customize non-secret defaults.
-# Supply secrets (like APPLYGATOR_AI_API_KEY) via environment variables or .env.
+# Supply secrets via environment variables or .env:
+#   - APPLYGATOR_GEMINI_API_KEY (required for internship decision scoring)
+#   - APPLYGATOR_API_TOKEN (optional bearer token for API authentication)
+#   - APPLYGATOR_AI_API_KEY (optional, for AI job enrichment)
 
 database_url: "sqlite+aiosqlite:///data/applygator.db"
 companies_config_path: "config/companies.yaml"
@@ -11,6 +14,7 @@ ai_batch_size: 20
 ai_rpm: 0
 decision_model: "gemini-decision-1"
 decision_rpm: 0
+internship_probability_threshold: 0.25
 anomaly_drop_threshold: 0.8
 anomaly_min_active_jobs: 5
 expiration_missed_runs: 2

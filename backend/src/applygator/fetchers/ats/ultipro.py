@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -29,6 +30,8 @@ from applygator.fetchers.ats._utils import (
 )
 from applygator.fetchers.base import BaseFetcher
 from applygator.fetchers.registry import register_fetcher
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_PAGE_SIZE = 50
 _DEFAULT_MAX_PAGES = 50
@@ -418,6 +421,37 @@ def _parse_opportunity(
     )
 
 
+def _parse_opportunities_batch(
+    opportunities: list[dict[str, Any]],
+    *,
+    host: str,
+    tenant: str,
+    board_id: str,
+    detail_map: dict[str, dict[str, Any]],
+) -> list[RawJob]:
+    """Parse and deduplicate a batch of UltiPro opportunities into RawJob objects."""
+    jobs: list[RawJob] = []
+    seen_keys: set[str] = set()
+    for item in opportunities:
+        raw_id = item.get("Id") or item.get("id")
+        opp_id = str(raw_id).strip() if raw_id is not None else ""
+        job = _parse_opportunity(
+            item,
+            host=host,
+            tenant=tenant,
+            board_id=board_id,
+            detail_payload=detail_map.get(opp_id),
+        )
+        if job is None:
+            continue
+        key = job.external_job_id or job.canonical_url
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        jobs.append(job)
+    return jobs
+
+
 @register_fetcher("ultipro")
 class UltiProFetcher(BaseFetcher):
     """Stateless fetcher for UKG Pro / UltiPro Recruiting public JobBoard API."""
@@ -476,15 +510,27 @@ class UltiProFetcher(BaseFetcher):
     ) -> dict[str, dict[str, Any]]:
         semaphore = asyncio.Semaphore(_DETAIL_CONCURRENCY)
         details: dict[str, dict[str, Any]] = {}
+        failed_count = 0
 
         async def _fetch_one(opp_id: str) -> None:
+            nonlocal failed_count
             detail_url = _build_canonical_url(host, tenant, board_id, opp_id)
             async with semaphore:
                 try:
                     html = await client.get_text(detail_url)
-                except Exception:
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    failed_count += 1
+                    logger.debug(
+                        "UltiPro detail fetch failed for %s/%s (%s): %s",
+                        tenant,
+                        board_id,
+                        opp_id,
+                        exc,
+                    )
                     return
-            extracted = _extract_detail_payload(html)
+            extracted = await asyncio.to_thread(_extract_detail_payload, html)
             if extracted is not None:
                 details[opp_id] = extracted
 
@@ -500,6 +546,18 @@ class UltiProFetcher(BaseFetcher):
                 opp_ids.append(opp_id)
 
         await asyncio.gather(*(_fetch_one(opp_id) for opp_id in opp_ids))
+        if failed_count > 0:
+            logger.warning(
+                "UltiPro detail fetch failed for %d/%d opportunities on %s/%s",
+                failed_count,
+                len(opp_ids),
+                tenant,
+                board_id,
+            )
+        if len(opp_ids) >= 5 and failed_count == len(opp_ids):
+            raise RuntimeError(
+                f"All {len(opp_ids)} UltiPro detail fetches failed for {tenant}/{board_id}"
+            )
         return details
 
     async def fetch(self, company: CompanyConfig) -> FetchOutcome:
@@ -557,25 +615,14 @@ class UltiProFetcher(BaseFetcher):
                 error=f"UltiPro fetch failed for {tenant}/{board_id} on {host}: {exc}",
             )
 
-        jobs: list[RawJob] = []
-        seen_keys: set[str] = set()
-        for item in opportunities:
-            raw_id = item.get("Id") or item.get("id")
-            opp_id = str(raw_id).strip() if raw_id is not None else ""
-            job = _parse_opportunity(
-                item,
-                host=host,
-                tenant=tenant,
-                board_id=board_id,
-                detail_payload=detail_map.get(opp_id),
-            )
-            if job is None:
-                continue
-            key = job.external_job_id or job.canonical_url
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            jobs.append(job)
+        jobs = await asyncio.to_thread(
+            _parse_opportunities_batch,
+            opportunities,
+            host=host,
+            tenant=tenant,
+            board_id=board_id,
+            detail_map=detail_map,
+        )
 
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         return FetchOutcome(

@@ -245,7 +245,7 @@ def _extract_ashby(url: str, html: str) -> AtsDetectionResult | None:
         return None
 
     api_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}" if slug else None
-    hints: dict[str, Any] = {"board_name": slug} if slug else {}
+    hints: dict[str, Any] = {"job_board_name": slug} if slug else {}
     return AtsDetectionResult(
         ats_type="ashby",
         token=slug,
@@ -519,7 +519,11 @@ def save_snapshot(
     fixtures_root: Path = Path("backend/tests/fixtures"),
 ) -> Path:
     """Save an HTML or JSON snapshot under backend/tests/fixtures/<company_id>/."""
-    target_dir = fixtures_root / company_id
+    safe_id = _sanitize_slug(company_id)
+    resolved_root = fixtures_root.resolve()
+    target_dir = fixtures_root / safe_id
+    if not target_dir.resolve().is_relative_to(resolved_root):
+        raise ValueError(f"Snapshot directory escapes fixtures root: {company_id!r}")
     target_dir.mkdir(parents=True, exist_ok=True)
     if isinstance(content, (dict, list)):
         serialized = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
@@ -528,6 +532,8 @@ def save_snapshot(
         serialized = content
         resolved_ext = ext.lstrip(".") or "html"
     target_file = target_dir / f"snapshot.{resolved_ext}"
+    if not target_file.resolve().is_relative_to(resolved_root):
+        raise ValueError(f"Snapshot file escapes fixtures root: {target_file!r}")
     target_file.write_text(serialized, encoding="utf-8")
     return target_file
 
@@ -689,3 +695,150 @@ def format_inspect_report(result: InspectResult) -> str:
             )
     lines.append(f"Saved snapshot: {result.snapshot_path} ({result.snapshot_format})")
     return "\n".join(lines)
+
+
+_WORKDAY_PROBE_PAYLOAD: dict[str, Any] = {
+    "appliedFacets": {},
+    "limit": 1,
+    "offset": 0,
+    "searchText": "",
+}
+_WORKDAY_PROBE_HEADERS: dict[str, str] = {
+    "Content-Type": "application/json",
+    "Accept": "application/json",
+}
+
+
+def parse_workday_url(careers_url: str) -> dict[str, str] | None:
+    """Parse ``*.myworkdayjobs.com`` URLs into ``host``, ``tenant``, and ``site``.
+
+    Handles optional locale segments (e.g. ``/en-US/``), trailing slashes, and
+    direct ``/wday/cxs/{tenant}/{site}/...`` endpoints.
+    """
+    parsed = urlparse(careers_url.strip())
+    host = (parsed.hostname or "").lower().strip()
+    if not host.endswith(".myworkdayjobs.com"):
+        return None
+
+    labels = [label for label in host.split(".") if label]
+    if len(labels) < 3 or not labels[0]:
+        return None
+
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if not segments:
+        return None
+
+    # Direct CXS API URL: /wday/cxs/{tenant}/{site}/...
+    if (
+        len(segments) >= 4
+        and segments[0].lower() == "wday"
+        and segments[1].lower() == "cxs"
+    ):
+        return {"host": host, "tenant": segments[2], "site": segments[3]}
+
+    tenant = labels[0]
+    site = _parse_workday_site(parsed.path)
+    if not site:
+        return None
+
+    return {"host": host, "tenant": tenant, "site": site}
+
+
+async def probe_workday_board(
+    host: str,
+    tenant: str,
+    site: str,
+    *,
+    http_client: HttpClient | None = None,
+) -> dict[str, Any]:
+    """Probe the Workday CXS jobs endpoint with ``limit=1``."""
+    api_url = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
+
+    async def _run(client: HttpClient) -> dict[str, Any]:
+        payload = await client.post_json(
+            api_url,
+            json_body=dict(_WORKDAY_PROBE_PAYLOAD),
+            headers=dict(_WORKDAY_PROBE_HEADERS),
+        )
+        if not isinstance(payload, dict):
+            raise ValueError(f"Unexpected Workday probe response type: {type(payload).__name__}")
+        return payload
+
+    if http_client is not None:
+        return await _run(http_client)
+    async with HttpClient() as managed_client:
+        return await _run(managed_client)
+
+
+def format_workday_inspect_report(
+    *,
+    careers_url: str,
+    company_id: str,
+    host: str,
+    tenant: str,
+    site: str,
+    total_jobs: int | None,
+    snapshot_path: Path | None = None,
+) -> str:
+    """Format CLI output for a detected Workday board with a ready-to-paste YAML snippet."""
+    api_url = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
+    display_name = " ".join(part.capitalize() for part in company_id.split("_") if part) or tenant
+    total_str = str(total_jobs) if total_jobs is not None else "unknown"
+
+    lines = [
+        f"Company ID: {company_id}",
+        "Detected ATS: workday",
+        f"Probed API: {api_url}",
+        f"Total jobs reported: {total_str}",
+    ]
+    if snapshot_path is not None:
+        lines.append(f"Saved snapshot: {snapshot_path} (json)")
+    lines.extend(
+        [
+            "",
+            "Suggested config/companies.yaml snippet:",
+            f"  - id: {company_id}",
+            f"    name: {display_name}",
+            f"    careers_url: {careers_url}",
+            "    fetcher_type: workday",
+            "    config:",
+            f"      host: {host}",
+            f"      tenant: {tenant}",
+            f"      site: {site}",
+            "      fetch_details: true",
+            "      max_jobs: 200",
+            "    enabled: true",
+            "    poll_interval_hours: 6",
+        ]
+    )
+    return "\n".join(lines)
+
+
+async def _inspect_workday_url(
+    careers_url: str,
+    workday_parts: dict[str, str],
+    *,
+    company_id: str | None = None,
+    fixtures_root: Path = Path("backend/tests/fixtures"),
+    http_client: HttpClient | None = None,
+) -> str:
+    slug = company_id or derive_company_id(careers_url)
+    host = workday_parts["host"]
+    tenant = workday_parts["tenant"]
+    site = workday_parts["site"]
+    payload = await probe_workday_board(host, tenant, site, http_client=http_client)
+    snapshot_path = save_snapshot(slug, payload, ext="json", fixtures_root=fixtures_root)
+    total_jobs: int | None = None
+    if isinstance(payload.get("total"), int):
+        total_jobs = int(payload["total"])
+    elif isinstance(payload.get("jobPostings"), list):
+        total_jobs = len(payload["jobPostings"])
+    return format_workday_inspect_report(
+        careers_url=careers_url,
+        company_id=slug,
+        host=host,
+        tenant=tenant,
+        site=site,
+        total_jobs=total_jobs,
+        snapshot_path=snapshot_path,
+    )

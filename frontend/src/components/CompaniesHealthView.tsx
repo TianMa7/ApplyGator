@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   listFetchRuns,
   type CompanyRead,
@@ -36,6 +36,7 @@ export function CompaniesHealthView({
   const [runLimit, setRunLimit] = useState<number>(50);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const companyNameById = useMemo(
     () => new Map(companies.map((c) => [c.id, c.name])),
@@ -43,6 +44,7 @@ export function CompaniesHealthView({
   );
 
   const fetchRunsData = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -52,15 +54,22 @@ export function CompaniesHealthView({
           limit: runLimit,
         },
       });
+      if (seq !== fetchSeqRef.current) {
+        return;
+      }
       if (res.data) {
         setRuns(res.data);
       } else {
         setError("Failed to load fetch run logs.");
       }
     } catch {
-      setError("Network error while loading fetch run logs.");
+      if (seq === fetchSeqRef.current) {
+        setError("Network error while loading fetch run logs.");
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [selectedCompanyId, runLimit]);
 

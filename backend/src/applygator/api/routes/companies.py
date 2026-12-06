@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import APIRouter, Depends, Query
 
 from applygator.api.deps import get_repository, get_scheduler, get_settings
-from applygator.core.config import AppSettings, load_companies_config
+from applygator.core.config import AppSettings
 from applygator.core.schemas import CompanyRead as BaseCompanyRead
 from applygator.core.schemas import FetchRunRead
 from applygator.core.storage import StorageRepository
@@ -35,8 +34,6 @@ async def list_companies(
     """List configured companies with effective poll cadence and next scheduled run time."""
     companies = await repo.list_companies(enabled_only=enabled_only)
     next_runs = get_next_run_times(scheduler) if scheduler is not None else {}
-    configured = load_companies_config(Path(settings.companies_config_path))
-    size_tier_by_id = {cfg.id: cfg.size_tier for cfg in configured}
 
     result: list[CompanyRead] = []
     for company in companies:
@@ -54,7 +51,7 @@ async def list_companies(
                 fetcher_type=company.fetcher_type,
                 enabled=company.enabled,
                 poll_interval_hours=effective_interval,
-                size_tier=size_tier_by_id.get(company.id),
+                size_tier=company.size_tier,
                 next_scheduled_run_at=next_run,
             )
         )
@@ -66,6 +63,12 @@ async def list_fetch_runs(
     repo: Annotated[StorageRepository, Depends(get_repository)],
     company_id: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    latest_only: Annotated[bool, Query()] = False,
 ) -> list[FetchRunRead]:
-    """List recent fetch run audit logs."""
+    """List recent fetch run audit logs, or the single latest run per company."""
+    if latest_only:
+        runs = await repo.list_latest_fetch_runs_per_company()
+        if company_id is not None:
+            return [run for run in runs if run.company_id == company_id]
+        return runs
     return await repo.list_fetch_runs(company_id=company_id, limit=limit)

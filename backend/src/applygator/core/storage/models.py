@@ -39,6 +39,7 @@ class Company(Base):
     config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     poll_interval_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=6)
+    size_tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class Job(Base):

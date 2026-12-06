@@ -135,7 +135,22 @@ export function useRefreshStream(onRunFinished?: () => void) {
 
       if (type === "run_finished") {
         const runs = typeof payload.runs === "number" ? payload.runs : 0;
+        const errorMessage =
+          typeof payload.error === "string" && payload.error.trim()
+            ? payload.error.trim()
+            : null;
         setState((prev) => {
+          if (errorMessage !== null) {
+            return {
+              ...prev,
+              isRefreshing: false,
+              currentCompanyId: null,
+              lastRunCount: runs,
+              notice: `Refresh failed: ${errorMessage}`,
+              noticeTone: "error",
+            };
+          }
+
           const failedCount = prev.completedCompanies.filter(
             (item) => item.status === "failed",
           ).length;

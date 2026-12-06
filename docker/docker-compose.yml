@@ -13,7 +13,9 @@ services:
         VCS_REF: ${VCS_REF:-local}
         BUILD_DATE: ${BUILD_DATE:-unknown}
     ports:
-      - "${APPLYGATOR_PORT:-8000}:8000"
+      # Bind to loopback by default so the unauthenticated local UI/API is not exposed on LAN.
+      # Override with APPLYGATOR_BIND_HOST=0.0.0.0 (and set APPLYGATOR_API_TOKEN) when exposing externally.
+      - "${APPLYGATOR_BIND_HOST:-127.0.0.1}:${APPLYGATOR_PORT:-8000}:8000"
     volumes:
       - ../data:/app/data
       - ../config:/app/config:ro

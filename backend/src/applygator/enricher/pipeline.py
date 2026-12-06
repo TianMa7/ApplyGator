@@ -76,6 +76,67 @@ class EnrichmentPipeline:
         """Most recent Stage 1 DeterministicExtraction objects keyed by job ID."""
         return dict(self._last_deterministic)
 
+    async def _persist_job_result(
+        self,
+        job_id: int,
+        job_fields: EnrichedFields,
+        status: EnrichmentStatus,
+    ) -> None:
+        """Persist merged Stage 1/2A/2B fields atomically when supported by repository."""
+        if hasattr(self._repo, "apply_full_enrichment"):
+            await self._repo.apply_full_enrichment(
+                job_id, job_fields, enrichment_status=status
+            )
+            return
+
+        job_decision = self._last_decisions[job_id]
+        job_det = self._last_deterministic[job_id]
+
+        await self._repo.apply_enrichment(job_id, job_fields, status)
+
+        fallback_workplace: str | None = None
+        if job_fields.workplace_type not in (None, WorkType.UNKNOWN):
+            fallback_workplace = job_fields.workplace_type.value
+
+        fallback_pay_min = (
+            job_fields.pay_min if job_fields.pay_min is not None else job_det.pay_min
+        )
+        fallback_pay_max = (
+            job_fields.pay_max if job_fields.pay_max is not None else job_det.pay_max
+        )
+        fallback_pay_currency = (
+            job_fields.pay_currency
+            if job_fields.pay_currency is not None
+            else job_det.pay_currency
+        )
+        fallback_pay_period = (
+            job_fields.pay_period
+            if job_fields.pay_period is not None
+            else job_det.pay_period
+        )
+        fallback_pay_raw = (
+            job_fields.pay_raw if job_fields.pay_raw is not None else job_det.pay_raw
+        )
+
+        await self._repo.apply_decision_enrichment(
+            job_id,
+            is_internship=job_decision.is_internship,
+            internship_probability=job_decision.internship_probability,
+            internship_terms=list(dict.fromkeys(job_decision.terms)),
+            duration_months=sorted(set(job_decision.duration_months)),
+            disciplines=list(job_decision.disciplines),
+            country=job_decision.country,
+            us_citizen_required=job_decision.us_citizen_required,
+            decision_model_version=job_decision.decision_model_version,
+            workplace_type=fallback_workplace,
+            pay_min=fallback_pay_min,
+            pay_max=fallback_pay_max,
+            pay_currency=fallback_pay_currency,
+            pay_period=fallback_pay_period,
+            pay_raw=fallback_pay_raw,
+            enrichment_status=status,
+        )
+
     async def run(self) -> int:
         """Process pending and previously failed enrichment jobs and return count updated."""
         processed = 0
@@ -145,6 +206,18 @@ class EnrichmentPipeline:
                             pay_min=det.pay_min,
                         )
                     except Exception:
+                        # Persist already-evaluated jobs in this batch so paid Stage 2A
+                        # quota is never discarded when a later job fails.
+                        needs_ai_ids_partial = {j.id for j in needs_ai_jobs}
+                        for prev_job_id, prev_fields in partial.items():
+                            prev_status = (
+                                EnrichmentStatus.FAILED
+                                if self._ai.is_enabled and prev_job_id in needs_ai_ids_partial
+                                else EnrichmentStatus.DONE
+                            )
+                            await self._persist_job_result(
+                                prev_job_id, prev_fields, prev_status
+                            )
                         await self._repo.apply_enrichment(
                             job.id, fields, EnrichmentStatus.FAILED
                         )
@@ -185,55 +258,7 @@ class EnrichmentPipeline:
                     if ai_failed and job.id in needs_ai_ids
                     else EnrichmentStatus.DONE
                 )
-                job_fields = partial[job.id]
-                job_decision = self._last_decisions[job.id]
-                job_det = self._last_deterministic[job.id]
-
-                await self._repo.apply_enrichment(job.id, job_fields, status)
-
-                fallback_workplace: str | None = None
-                if job_fields.workplace_type not in (None, WorkType.UNKNOWN):
-                    fallback_workplace = job_fields.workplace_type.value
-
-                fallback_pay_min = (
-                    job_fields.pay_min if job_fields.pay_min is not None else job_det.pay_min
-                )
-                fallback_pay_max = (
-                    job_fields.pay_max if job_fields.pay_max is not None else job_det.pay_max
-                )
-                fallback_pay_currency = (
-                    job_fields.pay_currency
-                    if job_fields.pay_currency is not None
-                    else job_det.pay_currency
-                )
-                fallback_pay_period = (
-                    job_fields.pay_period
-                    if job_fields.pay_period is not None
-                    else job_det.pay_period
-                )
-                fallback_pay_raw = (
-                    job_fields.pay_raw if job_fields.pay_raw is not None else job_det.pay_raw
-                )
-
-                await self._repo.apply_decision_enrichment(
-                    job.id,
-                    is_internship=job_decision.is_internship,
-                    internship_probability=job_decision.internship_probability,
-                    internship_terms=list(dict.fromkeys(job_decision.terms)),
-                    duration_months=sorted(set(job_decision.duration_months)),
-                    disciplines=list(job_decision.disciplines),
-                    country=job_decision.country,
-                    us_citizen_required=job_decision.us_citizen_required,
-                    decision_model_version=job_decision.decision_model_version,
-                    workplace_type=fallback_workplace,
-                    pay_min=fallback_pay_min,
-                    pay_max=fallback_pay_max,
-                    pay_currency=fallback_pay_currency,
-                    pay_period=fallback_pay_period,
-                    pay_raw=fallback_pay_raw,
-                    enrichment_status=status,
-                )
-
+                await self._persist_job_result(job.id, partial[job.id], status)
                 processed += 1
 
             if ai_failed or len(batch) < self._batch_size:

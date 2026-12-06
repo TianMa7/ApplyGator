@@ -677,3 +677,253 @@ async def test_jobs_multifacet_filters_and_company_size_tier(tmp_path: Path) -> 
             assert inter_resp.json()["total"] == 0
 
 
+async def test_security_headers_present_on_responses(api_client) -> None:
+    client, _ = api_client
+    resp = await client.get("/api/v1/health")
+    assert resp.status_code == 200
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    csp = resp.headers["content-security-policy"]
+    assert "default-src 'self'" in csp
+    assert "script-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+
+
+async def test_sse_refresh_events_headers(tmp_path: Path) -> None:
+    db_path = tmp_path / "sse_headers.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text("companies: []\n", encoding="utf-8")
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        response_started = asyncio.Event()
+        disconnect_event = asyncio.Event()
+        response_headers: dict[bytes, bytes] = {}
+
+        async def _receive() -> dict[str, object]:
+            await disconnect_event.wait()
+            return {"type": "http.disconnect"}
+
+        async def _send(message: dict[str, object]) -> None:
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                raw_headers = message.get("headers")
+                if isinstance(raw_headers, list):
+                    for key, value in raw_headers:
+                        response_headers[key.lower()] = value
+                response_started.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/v1/refresh/events",
+            "raw_path": b"/api/v1/refresh/events",
+            "query_string": b"",
+            "headers": [(b"accept", b"text/event-stream")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("test", 80),
+        }
+        sse_task = asyncio.create_task(app(scope, _receive, _send))
+        try:
+            await asyncio.wait_for(response_started.wait(), timeout=2.0)
+            assert response_headers[b"cache-control"] == b"no-cache"
+            assert response_headers[b"connection"] == b"keep-alive"
+            assert response_headers[b"x-accel-buffering"] == b"no"
+            assert b"text/event-stream" in response_headers[b"content-type"]
+            assert response_headers[b"x-content-type-options"] == b"nosniff"
+        finally:
+            disconnect_event.set()
+            await asyncio.wait_for(sse_task, timeout=2.0)
+
+
+async def test_auth_middleware_noop_when_unset(api_client) -> None:
+    client, _ = api_client
+    status_resp = await client.get("/api/v1/auth/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json() == {"auth_required": False, "authenticated": True}
+
+    jobs_resp = await client.get("/api/v1/jobs")
+    assert jobs_resp.status_code == 200
+
+
+async def test_auth_middleware_enforces_bearer_and_cookie_session(tmp_path: Path) -> None:
+    from httpx import ASGITransport, AsyncClient
+    from pydantic import SecretStr
+
+    db_path = tmp_path / "auth_test.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text("companies: []\n", encoding="utf-8")
+    raw_token = "super-secret-applygator-token"
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+        api_token=SecretStr(raw_token),
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Exempt endpoints remain accessible without credentials
+            health_resp = await client.get("/api/v1/health")
+            assert health_resp.status_code == 200
+
+            status_unauth = await client.get("/api/v1/auth/status")
+            assert status_unauth.status_code == 200
+            assert status_unauth.json() == {"auth_required": True, "authenticated": False}
+
+            # Protected routes return 401 + security headers when unauthenticated
+            unauth_jobs = await client.get("/api/v1/jobs")
+            assert unauth_jobs.status_code == 401
+            assert unauth_jobs.json() == {"detail": "Authentication required"}
+            assert unauth_jobs.headers["x-content-type-options"] == "nosniff"
+            assert unauth_jobs.headers["x-frame-options"] == "DENY"
+
+            # Wrong Bearer token is rejected
+            bad_bearer = await client.get(
+                "/api/v1/jobs",
+                headers={"Authorization": "Bearer wrong-token"},
+            )
+            assert bad_bearer.status_code == 401
+
+            # Valid Bearer token is accepted
+            good_bearer = await client.get(
+                "/api/v1/jobs",
+                headers={"Authorization": f"Bearer {raw_token}"},
+            )
+            assert good_bearer.status_code == 200
+
+            # Wrong token on POST /api/v1/auth/session returns 401
+            bad_session = await client.post("/api/v1/auth/session", json={"token": "nope"})
+            assert bad_session.status_code == 401
+
+            # Valid token establishes HttpOnly SameSite=strict HMAC cookie (never raw token)
+            login_resp = await client.post("/api/v1/auth/session", json={"token": raw_token})
+            assert login_resp.status_code == 200
+            assert login_resp.json() == {"auth_required": True, "authenticated": True}
+            set_cookie = login_resp.headers.get("set-cookie", "")
+            assert "applygator_session=" in set_cookie
+            assert "HttpOnly" in set_cookie
+            assert "SameSite=strict" in set_cookie
+            assert "Path=/api/v1" in set_cookie
+            assert raw_token not in set_cookie
+
+            # Subsequent requests using the session cookie succeed
+            cookie_jobs = await client.get("/api/v1/jobs")
+            assert cookie_jobs.status_code == 200
+            status_auth = await client.get("/api/v1/auth/status")
+            assert status_auth.status_code == 200
+            assert status_auth.json() == {"auth_required": True, "authenticated": True}
+
+            # Logout clears the cookie and subsequent requests return 401 again
+            logout_resp = await client.delete("/api/v1/auth/session")
+            assert logout_resp.status_code == 200
+            assert logout_resp.json() == {"auth_required": True, "authenticated": False}
+
+            after_logout = await client.get("/api/v1/jobs")
+            assert after_logout.status_code == 401
+
+
+async def test_fetch_runs_latest_only_returns_one_per_company(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from httpx import ASGITransport, AsyncClient
+
+    db_path = tmp_path / "fetch_runs_latest.db"
+    companies_yaml = tmp_path / "companies.yaml"
+    companies_yaml.write_text(
+        """companies:
+  - id: alpha
+    name: Alpha Co
+    careers_url: https://alpha.example.com/careers
+    fetcher_type: greenhouse
+    enabled: true
+  - id: beta
+    name: Beta Co
+    careers_url: https://beta.example.com/careers
+    fetcher_type: greenhouse
+    enabled: true
+""",
+        encoding="utf-8",
+    )
+    settings = AppSettings(
+        database_url=f"sqlite+aiosqlite:///{db_path}",
+        companies_config_path=str(companies_yaml),
+        frontend_dist_dir=str(tmp_path / "nonexistent_dist"),
+    )
+    app = create_app(settings=settings)
+
+    async with app.router.lifespan_context(app):
+        repo = app.state.repository
+        t0 = datetime.now(UTC) - timedelta(hours=2)
+        t1 = datetime.now(UTC) - timedelta(hours=1)
+        await repo.sync_fetch_outcome("alpha", FetchOutcome(jobs=[]), t0)
+        latest_alpha = await repo.sync_fetch_outcome(
+            "alpha",
+            FetchOutcome(
+                jobs=[
+                    RawJob(
+                        external_job_id="a1",
+                        canonical_url="https://alpha.example.com/jobs/a1",
+                        title="Intern",
+                    )
+                ]
+            ),
+            t1,
+        )
+        await repo.sync_fetch_outcome("beta", FetchOutcome(jobs=[]), t0)
+        latest_beta = await repo.sync_fetch_outcome("beta", FetchOutcome(jobs=[]), t1)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            all_resp = await client.get("/api/v1/fetch-runs")
+            assert all_resp.status_code == 200
+            assert len(all_resp.json()) == 4
+
+            latest_resp = await client.get("/api/v1/fetch-runs", params={"latest_only": "true"})
+            assert latest_resp.status_code == 200
+            latest_items = latest_resp.json()
+            assert len(latest_items) == 2
+            by_company = {item["company_id"]: item for item in latest_items}
+            assert by_company["alpha"]["id"] == latest_alpha.id
+            assert by_company["alpha"]["jobs_found"] == 1
+            assert by_company["beta"]["id"] == latest_beta.id
+
+            filtered_latest = await client.get(
+                "/api/v1/fetch-runs",
+                params={"latest_only": "true", "company_id": "alpha"},
+            )
+            assert filtered_latest.status_code == 200
+            assert [item["id"] for item in filtered_latest.json()] == [latest_alpha.id]
+
+
+async def test_health_returns_503_when_db_ping_fails(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, repo = api_client
+
+    ok_resp = await client.get("/api/v1/health")
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["status"] == "ok"
+
+    async def _failing_ping() -> bool:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(repo, "ping", _failing_ping)
+    fail_resp = await client.get("/api/v1/health")
+    assert fail_resp.status_code == 503
+    assert fail_resp.json()["status"] == "unhealthy"
+
+
+

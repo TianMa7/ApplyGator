@@ -56,11 +56,13 @@ class HttpClient:
         impersonate: str = "chrome",
         max_retries: int = 3,
         backoff_base: float = 0.5,
+        max_retry_after: float = 60.0,
     ) -> None:
         self._timeout = timeout
         self._impersonate = impersonate
         self._max_retries = max_retries
         self._backoff_base = backoff_base
+        self._max_retry_after = max(0.0, max_retry_after)
         self._session: AsyncSession | None = None
 
     async def __aenter__(self) -> HttpClient:
@@ -86,18 +88,30 @@ class HttpClient:
 
         session_method = getattr(self._session, method.lower())
         for attempt in range(self._max_retries + 1):
-            resp = await session_method(url, **kwargs)
+            try:
+                resp = await session_method(url, **kwargs)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if attempt < self._max_retries:
+                    delay = min(self._backoff_base * (2**attempt), self._max_retry_after)
+                    await asyncio.sleep(delay)
+                    continue
+                raise
+
             status = getattr(resp, "status_code", 200)
             is_retryable = status in _RETRYABLE_STATUS_CODES or (500 <= status < 600)
             if is_retryable and attempt < self._max_retries:
                 retry_after = _parse_retry_after(
                     _get_header_ci(getattr(resp, "headers", None), "Retry-After")
                 )
-                delay = (
-                    retry_after
-                    if retry_after is not None
-                    else self._backoff_base * (2**attempt)
-                )
+                if retry_after is not None:
+                    if retry_after > self._max_retry_after:
+                        resp.raise_for_status()
+                        return resp
+                    delay = min(retry_after, self._max_retry_after)
+                else:
+                    delay = min(self._backoff_base * (2**attempt), self._max_retry_after)
                 await asyncio.sleep(delay)
                 continue
             resp.raise_for_status()
