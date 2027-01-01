@@ -5,6 +5,34 @@ export type ClientOptions = {
 };
 
 /**
+ * AuthSessionRequest
+ *
+ * Request payload for establishing a cookie-backed API session.
+ */
+export type AuthSessionRequest = {
+    /**
+     * Token
+     */
+    token: string;
+};
+
+/**
+ * AuthStatusResponse
+ *
+ * Current authentication requirement and session status.
+ */
+export type AuthStatusResponse = {
+    /**
+     * Auth Required
+     */
+    auth_required: boolean;
+    /**
+     * Authenticated
+     */
+    authenticated: boolean;
+};
+
+/**
  * CompanyRead
  *
  * Serialized company record enriched with live schedule metadata.
@@ -490,6 +518,63 @@ export type GetHealthResponses = {
 
 export type GetHealthResponse = GetHealthResponses[keyof GetHealthResponses];
 
+export type GetAuthStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/status';
+};
+
+export type GetAuthStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: AuthStatusResponse;
+};
+
+export type GetAuthStatusResponse = GetAuthStatusResponses[keyof GetAuthStatusResponses];
+
+export type DeleteAuthSessionData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/session';
+};
+
+export type DeleteAuthSessionResponses = {
+    /**
+     * Successful Response
+     */
+    200: AuthStatusResponse;
+};
+
+export type DeleteAuthSessionResponse = DeleteAuthSessionResponses[keyof DeleteAuthSessionResponses];
+
+export type CreateAuthSessionData = {
+    body: AuthSessionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/session';
+};
+
+export type CreateAuthSessionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateAuthSessionError = CreateAuthSessionErrors[keyof CreateAuthSessionErrors];
+
+export type CreateAuthSessionResponses = {
+    /**
+     * Successful Response
+     */
+    200: AuthStatusResponse;
+};
+
+export type CreateAuthSessionResponse = CreateAuthSessionResponses[keyof CreateAuthSessionResponses];
+
 export type ListCompaniesData = {
     body?: never;
     path?: never;
@@ -534,6 +619,10 @@ export type ListFetchRunsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Latest Only
+         */
+        latest_only?: boolean;
     };
     url: '/api/v1/fetch-runs';
 };

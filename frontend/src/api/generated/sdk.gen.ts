@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetHealthData, GetHealthResponses, GetJobData, GetJobErrors, GetJobResponses, ListCompaniesData, ListCompaniesErrors, ListCompaniesResponses, ListFetchRunsData, ListFetchRunsErrors, ListFetchRunsResponses, ListJobsData, ListJobsErrors, ListJobsResponses, StreamRefreshEventsData, StreamRefreshEventsResponses, TriggerRefreshData, TriggerRefreshErrors, TriggerRefreshResponses, UpdateJobData, UpdateJobErrors, UpdateJobResponses } from './types.gen';
+import type { CreateAuthSessionData, CreateAuthSessionErrors, CreateAuthSessionResponses, DeleteAuthSessionData, DeleteAuthSessionResponses, GetAuthStatusData, GetAuthStatusResponses, GetHealthData, GetHealthResponses, GetJobData, GetJobErrors, GetJobResponses, ListCompaniesData, ListCompaniesErrors, ListCompaniesResponses, ListFetchRunsData, ListFetchRunsErrors, ListFetchRunsResponses, ListJobsData, ListJobsErrors, ListJobsResponses, StreamRefreshEventsData, StreamRefreshEventsResponses, TriggerRefreshData, TriggerRefreshErrors, TriggerRefreshResponses, UpdateJobData, UpdateJobErrors, UpdateJobResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -21,9 +21,37 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 /**
  * Get Health
  *
- * Return service health and version.
+ * Return service health and version after checking DB connectivity and scheduler.
  */
 export const getHealth = <ThrowOnError extends boolean = false>(options?: Options<GetHealthData, ThrowOnError>): RequestResult<GetHealthResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetHealthResponses, unknown, ThrowOnError>({ url: '/api/v1/health', ...options });
+
+/**
+ * Get Auth Status
+ *
+ * Report whether API token auth is enabled and whether this request is authenticated.
+ */
+export const getAuthStatus = <ThrowOnError extends boolean = false>(options?: Options<GetAuthStatusData, ThrowOnError>): RequestResult<GetAuthStatusResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetAuthStatusResponses, unknown, ThrowOnError>({ url: '/api/v1/auth/status', ...options });
+
+/**
+ * Delete Auth Session
+ *
+ * Clear the session cookie and return updated authentication status.
+ */
+export const deleteAuthSession = <ThrowOnError extends boolean = false>(options?: Options<DeleteAuthSessionData, ThrowOnError>): RequestResult<DeleteAuthSessionResponses, unknown, ThrowOnError> => (options?.client ?? client).delete<DeleteAuthSessionResponses, unknown, ThrowOnError>({ url: '/api/v1/auth/session', ...options });
+
+/**
+ * Create Auth Session
+ *
+ * Validate the API token and set an HttpOnly SameSite=Strict session cookie.
+ */
+export const createAuthSession = <ThrowOnError extends boolean = false>(options: Options<CreateAuthSessionData, ThrowOnError>): RequestResult<CreateAuthSessionResponses, CreateAuthSessionErrors, ThrowOnError> => (options.client ?? client).post<CreateAuthSessionResponses, CreateAuthSessionErrors, ThrowOnError>({
+    url: '/api/v1/auth/session',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * List Companies
@@ -35,7 +63,7 @@ export const listCompanies = <ThrowOnError extends boolean = false>(options?: Op
 /**
  * List Fetch Runs
  *
- * List recent fetch run audit logs.
+ * List recent fetch run audit logs, or the single latest run per company.
  */
 export const listFetchRuns = <ThrowOnError extends boolean = false>(options?: Options<ListFetchRunsData, ThrowOnError>): RequestResult<ListFetchRunsResponses, ListFetchRunsErrors, ThrowOnError> => (options?.client ?? client).get<ListFetchRunsResponses, ListFetchRunsErrors, ThrowOnError>({ url: '/api/v1/fetch-runs', ...options });
 
